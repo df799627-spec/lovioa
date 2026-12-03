@@ -104,6 +104,25 @@ export default function Hero() {
     return () => window.removeEventListener('__prompt_try__', handleTryPrompt);
   }, []);
 
+  useEffect(() => {
+    const handleStyleSelect = (event) => {
+      const prompt = String(event.detail?.prompt || '').trim();
+      if (!prompt) return;
+      setQuery(prompt);
+      setComposerMode('standard');
+      setTryQueueError('');
+      setRefineError('');
+      setRetouchImage(null);
+      setRetouchImagePreview('');
+      setMentionPool([]);
+      setShowMentionPicker(false);
+      if (fileRef.current) fileRef.current.value = '';
+      requestAnimationFrame(() => composerInputRef.current?.focus());
+    };
+    window.addEventListener('__style_select__', handleStyleSelect);
+    return () => window.removeEventListener('__style_select__', handleStyleSelect);
+  }, []);
+
   const handleRetouchFile = (file) => {
     if (!file || !file.type.startsWith('image/')) return;
     setMentionPool([]);
@@ -349,7 +368,6 @@ export default function Hero() {
 
       const storyboardShots = collectAgentStoryboardShots(response, {
         runId: runKey,
-        fallbackSrc: contextImages[0]?.src || '',
         referenceImages: contextImages.map((image, index) => ({
           index,
           title: image.title || '',

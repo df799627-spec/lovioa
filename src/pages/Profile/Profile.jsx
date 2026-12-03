@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import PromptCard from '../../components/PromptCard/PromptCard';
+import Avatar from '../../components/Avatar/Avatar';
 import SEO, { personJsonLd } from '../../components/SEO/SEO';
 import './Profile.css';
 
@@ -90,7 +91,14 @@ export default function Profile() {
           transition={{ duration: 0.5 }}
         >
           <div className="profile-page__avatar-wrap">
-            <img src={user.avatar} alt={user.username} className="profile-page__avatar" />
+            <Avatar
+              src={user.avatar}
+              alt={user.username}
+              name={user.username}
+              seed={user.id || id}
+              className="profile-page__avatar"
+              iconSize={38}
+            />
           </div>
           <div className="profile-page__info">
             <h1 className="profile-page__username">{user.username}</h1>

@@ -4,6 +4,56 @@
   min-height: 100vh;
 }
 
+.history-page__workflow {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-8);
+}
+
+.history-page__header,
+.history-page__header-actions {
+  display: flex;
+  align-items: center;
+}
+
+.history-page__header {
+  justify-content: space-between;
+  gap: var(--space-6);
+}
+
+.history-page__header-actions {
+  gap: var(--space-2);
+  flex: 0 0 auto;
+}
+
+.history-page__select-all,
+.history-page__clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: var(--text-xs);
+  font-weight: 650;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.history-page__select-all {
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.history-page__select-all:hover {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.history-page .generation-queue {
+  margin-bottom: var(--space-10);
+}
+
 .history-page__header {
   margin-bottom: var(--space-10);
 }
@@ -43,6 +93,11 @@
   box-shadow: var(--shadow-md);
 }
 
+.history-card.is-selected {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-soft), var(--shadow-md);
+}
+
 .history-card__image-wrap {
   position: relative;
   background: var(--color-border);
@@ -67,6 +122,29 @@
   letter-spacing: 0.05em;
   border-radius: var(--radius-full);
   backdrop-filter: blur(4px);
+}
+
+.history-card__select {
+  position: absolute;
+  top: var(--space-3);
+  right: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: white;
+  background: color-mix(in oklab, var(--foreground) 60%, transparent);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+
+.history-card__select:hover,
+.history-card.is-selected .history-card__select {
+  color: var(--color-accent);
+  background: white;
 }
 
 .history-card__delete {
@@ -299,6 +377,25 @@
 }
 
 @media (max-width: 640px) {
+  .history-page__workflow {
+    justify-content: flex-start;
+  }
+
+  .history-page__header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .history-page__header-actions {
+    width: 100%;
+  }
+
+  .history-page__select-all,
+  .history-page__clear-btn {
+    flex: 1;
+    justify-content: center;
+  }
+
   .history-page__grid {
     gap: 10px;
   }
@@ -318,6 +415,13 @@
     height: 32px;
     top: var(--space-2);
     right: var(--space-2);
+  }
+
+  .history-card__select {
+    top: var(--space-2);
+    right: 48px;
+    width: 32px;
+    height: 32px;
   }
 }
 

@@ -3,6 +3,7 @@ import { extractReferenceMentionTokens } from './mentionTokens';
 export const WORKSPACE_SHOTS_STORAGE_KEY = 'lovioa_workspace_shots';
 export const WORKSPACE_AGENT_OUTPUTS_STORAGE_KEY = 'lovioa_workspace_agent_outputs';
 export const WORKSPACE_REFERENCE_ASSETS_STORAGE_KEY = 'lovioa_workspace_reference_assets';
+export const WORKSPACE_IMAGES_STORAGE_KEY = 'lovioa_workspace_images';
 
 function getStoredUserId() {
   try {
@@ -123,6 +124,7 @@ export function sanitizeStoredWorkspaceValue(value, mediaType = 'image', key = '
   }
   if (!value || typeof value !== 'object') {
     if (typeof value !== 'string') return value;
+    if (key === 'textContent') return value;
     if (isWorkspaceMediaKey(key) && /^https?:\/\//i.test(value)) {
       try {
         const hostname = new URL(value).hostname.toLowerCase();
@@ -307,15 +309,27 @@ export function mergeReferenceAssets(current = [], incoming = []) {
   return [...merged.values()];
 }
 
-// 镜头转图片/视频时，把「分镜级画风」和「镜头剧情」拼在一起：
-// - 画风只在分镜级定义一次，避免每个镜头重复堆叠"胶片颗粒/浅景深"并挤占剧情字数；
-// - 镜头 prompt 只负责剧情，这里补上画风、动作、台词与时长，保证视频有内容可动。
+// 镜头转图片/视频时优先使用后端已经生成并校验过的专用提示词。
+// 旧数据仍可用 prompt + storyboardStyle 走兼容路径。
 const VIDEO_MOTION_HINT = /推近|拉远|横移|纵深|跟拍|环绕|手持|变焦|滑轨|轨道|走|跑|转|回|伸|拿|开|关|放|落|抬|穿|追|挥|递|抓|握|离开|走进|迈|冲|滚|翻|跳|蹲|站起|坐下|飘|升起|雨丝|烟雾|光线变化|秒针|摆动|晃动|流涊|青烟/;
 
-export function buildShotVideoPrompt(shot = {}, { style = '', kind = 'video' } = {}) {
-  const base = String(shot.prompt || '').trim();
+export function buildShotVideoPrompt(shot = {}, {
+  style = '',
+  kind = 'video',
+  continuityMention = '',
+  continuityMode = 'first_reference',
+} = {}) {
+  const base = String(
+    (kind === 'image' ? shot.imagePrompt : shot.videoPrompt)
+      || shot.prompt
+      || '',
+  ).trim();
   if (!base) return '';
-  const styleText = typeof style === 'string' ? style : (style?.prompt || '');
+  const styleText = String(
+    shot.stylePrompt
+      || (typeof style === 'string' ? style : (style?.prompt || ''))
+      || '',
+  ).trim();
   const additions = [];
   const push = (label, value) => {
     const text = String(value || '').trim();
@@ -323,12 +337,33 @@ export function buildShotVideoPrompt(shot = {}, { style = '', kind = 'video' } =
     additions.push(`${label}：${text}`);
   };
   push('动作', shot.action && !base.includes(String(shot.action).trim()) ? shot.action : '');
-  push('台词', shot.dialogue);
+  const expressionLabels = {
+    dialogue: '画内对白',
+    os: '角色内心声（OS）',
+    vo: '画外音（VO）',
+    subtitle: '字幕',
+    visual_action: '视觉表达',
+    mixed: '对白或视觉表达',
+  };
+  const expression = String(shot.expression || 'dialogue').trim().toLowerCase();
+  push(expressionLabels[expression] || '对白或视觉表达', shot.dialogue);
   const isVideo = kind === 'video';
   const hasMotion = VIDEO_MOTION_HINT.test(base)
     || additions.some(item => VIDEO_MOTION_HINT.test(item));
   const lines = [];
-  if (styleText) lines.push(`画面风格：${String(styleText).trim()}`);
+  if (styleText && !base.includes(styleText)) lines.push(`画面风格：${styleText}`);
+  if (isVideo && continuityMention) {
+    const hasMentionInPrompt = base.includes(continuityMention);
+    const referenceLabel = hasMentionInPrompt
+      ? '已绑定的上一分镜尾帧引用'
+      : continuityMention;
+    const frameGuarantee = continuityMode === 'strict_first_frame'
+      ? '当前模型支持严格首帧字段，当前镜头第一帧必须从这张尾帧开始并与它自然衔接'
+      : '当前模型不提供严格首帧字段，只能把它作为第一张参考图；仍要求第一帧与它自然衔接';
+    lines.push(
+      `连续性参考：${referenceLabel}（第一张参考图）是上一分镜视频的尾帧。${frameGuarantee}，保持人物身份、场景、服装、光线、构图、运动方向和动作状态连续，不要重置、跳切或重新设定开场。`,
+    );
+  }
   lines.push(base, ...additions);
   if (isVideo && !hasMotion) {
     // 剧情本身没有随时间变化：显式要求它在几秒内发生动作变化，
@@ -370,7 +405,6 @@ export function collectAgentStoryboardShots(response, {
   runId = Date.now(),
   taskId = runId,
   startScene = 1,
-  fallbackSrc = '',
   referenceImages = [],
   referenceAssets = [],
 } = {}) {
@@ -495,11 +529,32 @@ export function collectAgentStoryboardShots(response, {
         description: shot.description || shot.action || '',
         action: shot.action || '',
         prompt: basePrompt,
+        imagePrompt: shot.imagePrompt || basePrompt,
+        videoPrompt: shot.videoPrompt || basePrompt,
+        stylePrompt: shot.stylePrompt || shot.storyboardStyle?.prompt || '',
+        aspectRatio: shot.aspectRatio || '',
+        chapterIndex: shot.chapterIndex || shot.chapter_index || '',
+        chapterId: shot.chapterId || shot.chapter_id || '',
+        sceneId: shot.sceneId || shot.scene_id || '',
+        characters: shot.characters || shot.characterNames || '',
+        props: shot.props || '',
+        narration: shot.narration || '',
+        sound: shot.sound || '',
+        shotType: shot.shotType || '',
+        focalLength: shot.focalLength || '',
+        motion: shot.motion || '',
+        cameraMovement: shot.cameraMovement || '',
+        lighting: shot.lighting || '',
+        composition: shot.composition || '',
+        transition: shot.transition || '',
         storyboardStyle: shot.storyboardStyle || null,
-        src: shot.src || fallbackSrc,
+        src: shot.src || '',
         shotSize: shot.shotSize || '',
         camera: shot.camera || '',
         dialogue: shot.dialogue || '',
+        sourceExcerpt: shot.sourceExcerpt || '',
+        expression: shot.expression || 'mixed',
+        semanticReview: shot.semanticReview || null,
         referenceMentions,
         referenceMentionText,
         referenceAssetKeys,
@@ -540,7 +595,7 @@ export function collectAgentStoryboardShots(response, {
         referenceImageTitle: shotReferences.map(reference => reference?.title).filter(Boolean).join('、')
           || shot.referenceImage?.title
           || '',
-        referenceImageUrl: shot.referenceImage?.url || shot.src || fallbackSrc,
+        referenceImageUrl: shot.referenceImage?.url || shot.src || '',
       };
     });
 }

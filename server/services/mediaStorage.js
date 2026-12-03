@@ -74,6 +74,7 @@ function isConfiguredVideoProviderHost(hostname) {
 function isConfiguredImageProviderHost(hostname) {
   const configuredHosts = [
     process.env.OPENAI_API_BASE_URL,
+    process.env.VITE_OPENAI_API_BASE_URL,
     process.env.GEN_FAST_BASE_URL,
     process.env.GEN_FAST_BASE_URL_CN,
   ].map(value => {
@@ -81,7 +82,13 @@ function isConfiguredImageProviderHost(hostname) {
   }).filter(Boolean);
   const normalized = String(hostname || '').toLowerCase();
   if (!normalized || isIP(normalized)) return false;
-  return configuredHosts.some(host => normalized === host || normalized.endsWith(`.${host}`));
+  const configuredProviderHost = configuredHosts.some(
+    host => normalized === host || normalized.endsWith(`.${host}`),
+  );
+  // The configured image provider returns results on unique pub-<32 hex>.r2.dev hosts.
+  const configuredProviderResultHost = configuredHosts.length > 0
+    && /^pub-[a-f0-9]{32}\.r2\.dev$/i.test(normalized);
+  return configuredProviderHost || configuredProviderResultHost;
 }
 
 async function assertSafeRemoteUrl(value, {

@@ -1,4 +1,7 @@
 const BASE = '/api';
+const CREATIVE_VIDEO_CAPABILITIES_CACHE_TTL_MS = 5 * 60 * 1000;
+let creativeVideoCapabilitiesCache = null;
+let creativeVideoCapabilitiesRequest = null;
 
 function sanitizePublicErrorText(value) {
   return String(value || '')
@@ -76,11 +79,25 @@ const INTERNAL_RESPONSE_KEYS = new Set([
   'file_url',
 ]);
 
-function sanitizeAgentPayload(value, key = '', preserveText = false) {
+function isAgentFilePayload(value) {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && typeof value.mimeType === 'string'
+    && (typeof value.name === 'string' || typeof value.filename === 'string' || typeof value.title === 'string')
+    && (typeof value.id === 'string' || typeof value.url === 'string' || typeof value.src === 'string'),
+  );
+}
+
+function sanitizeAgentPayload(value, key = '', preserveText = false, preserveFilePayload = false) {
   if (Array.isArray(value)) {
-    return value.map(item => sanitizeAgentPayload(item, key, preserveText));
+    return value.map(item => sanitizeAgentPayload(item, key, preserveText, preserveFilePayload));
   }
   if (!value || typeof value !== 'object') {
+    if (
+      preserveFilePayload
+      && ['url', 'src', 'content', 'textContent'].includes(key)
+    ) return value;
     if (typeof value === 'string' && PUBLIC_MEDIA_KEYS.has(key) && /^https?:\/\//i.test(value)) {
       return '';
     }
@@ -92,6 +109,7 @@ function sanitizeAgentPayload(value, key = '', preserveText = false) {
   const out = {};
   const preserveMessage = value.messageKind === 'assistant_text';
   const preserveEventText = value.textKind === 'assistant_text';
+  const isFilePayload = preserveFilePayload || isAgentFilePayload(value);
   for (const [key, raw] of Object.entries(value)) {
     if (INTERNAL_RESPONSE_KEYS.has(String(key).toLowerCase())) continue;
     if (
@@ -107,7 +125,12 @@ function sanitizeAgentPayload(value, key = '', preserveText = false) {
     ) {
       out[key] = sanitizePublicErrorText(raw);
     } else {
-      out[key] = sanitizeAgentPayload(raw, key);
+      out[key] = sanitizeAgentPayload(
+        raw,
+        key,
+        isFilePayload && ['content', 'textContent'].includes(key),
+        isFilePayload,
+      );
     }
   }
   return out;
@@ -249,6 +272,10 @@ function sanitizeGenerationJob(job) {
 }
 
 async function request(path, options = {}) {
+  const {
+    normalizeResponse = true,
+    ...fetchOptions
+  } = options;
   const userToken = (() => {
     try {
       const raw = localStorage.getItem('pf_token');
@@ -259,10 +286,10 @@ async function request(path, options = {}) {
   const adminToken = (() => {
     try { return localStorage.getItem('pf_admin_session'); } catch { return null; }
   })();
-  const headers = { 'Content-Type': 'application/json', ...options.headers };
+  const headers = { 'Content-Type': 'application/json', ...fetchOptions.headers };
   if (userToken) headers.Authorization = `Bearer ${userToken}`;
   if (adminToken) headers['x-admin-session'] = adminToken;
-  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${BASE}${path}`, { ...fetchOptions, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     const e = new Error(sanitizePublicErrorText(err.error || `Request failed: ${res.status}`));
@@ -285,7 +312,36 @@ async function request(path, options = {}) {
     throw e;
   }
   const payload = await res.json();
-  return normalizeApiPayload(payload);
+  return normalizeResponse ? normalizeApiPayload(payload) : payload;
+}
+
+function loadCreativeVideoCapabilities() {
+  if (
+    creativeVideoCapabilitiesCache
+    && creativeVideoCapabilitiesCache.expiresAt > Date.now()
+  ) {
+    return Promise.resolve(creativeVideoCapabilitiesCache.value);
+  }
+  if (creativeVideoCapabilitiesRequest) return creativeVideoCapabilitiesRequest;
+
+  creativeVideoCapabilitiesRequest = request('/agent/video-capabilities', {
+    normalizeResponse: false,
+  })
+    .then((value) => {
+      creativeVideoCapabilitiesCache = {
+        value,
+        expiresAt: Date.now() + CREATIVE_VIDEO_CAPABILITIES_CACHE_TTL_MS,
+      };
+      return value;
+    })
+    .finally(() => {
+      creativeVideoCapabilitiesRequest = null;
+    });
+  return creativeVideoCapabilitiesRequest;
+}
+
+export function preloadCreativeVideoCapabilities() {
+  return loadCreativeVideoCapabilities().catch(() => null);
 }
 
 async function requestFormData(path, body, { timeoutMs = 30000 } = {}) {
@@ -392,12 +448,47 @@ async function getRealGeneratedPrompts(params = {}) {
   };
 }
 
+async function getAllPrompts(params = {}) {
+  const filters = { ...params };
+  delete filters.limit;
+  delete filters.offset;
+
+  const pageSize = 500;
+  const prompts = [];
+  let offset = 0;
+  let total = Infinity;
+
+  while (offset < total) {
+    const qs = new URLSearchParams({
+      ...filters,
+      limit: String(pageSize),
+      offset: String(offset),
+    }).toString();
+    const data = await request(`/prompts?${qs}`);
+    const page = Array.isArray(data?.prompts) ? data.prompts : [];
+    prompts.push(...page);
+
+    const nextTotal = Number(data?.total);
+    total = Number.isFinite(nextTotal) ? nextTotal : offset + page.length;
+    if (page.length === 0) break;
+    // The server de-duplicates rows inside each page, so the returned length
+    // can be below pageSize before the database offset reaches total.
+    offset += pageSize;
+  }
+
+  return {
+    prompts,
+    total: prompts.length,
+  };
+}
+
 export const api = {
   // Prompts
   getPrompts: (params = {}) => {
     const qs = new URLSearchParams({ limit: '500', ...params }).toString();
     return request(`/prompts${qs ? `?${qs}` : ''}`);
   },
+  getAllPrompts,
   getGeneratedPrompts: getRealGeneratedPrompts,
   getPrompt: (id) => request(`/prompts/${id}`),
   createPrompt: (data) => request('/prompts', { method: 'POST', body: JSON.stringify(data) }),
@@ -414,7 +505,10 @@ export const api = {
   // Prompt refinement (AI polish)
   refinePrompt: (data) => request('/prompt/refine', { method: 'POST', body: JSON.stringify(data) }),
   getAgents: () => request('/agents'),
-  getCreativeVideoCapabilities: () => request('/agent/video-capabilities'),
+  // Capability metadata contains model IDs and provider routing keys. The
+  // generic public-response sanitizer would rewrite/remove those fields and
+  // make every video model look unavailable in the workspace.
+  getCreativeVideoCapabilities: loadCreativeVideoCapabilities,
   createAgentVideo: (data) => request('/agent/video', { method: 'POST', body: JSON.stringify(data) }),
   extractAgentVideoTailFrame: (videoUrl) => request('/agent/video-tail-frame', {
     method: 'POST',
@@ -448,7 +542,8 @@ export const api = {
     })();
     let response;
     try {
-      response = await fetch(`${BASE}/agent/run`, {
+      const endpoint = options.endpoint || '/agent/run';
+      response = await fetch(`${BASE}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(userToken ? { Authorization: `Bearer ${userToken}` } : {}) },
         body: JSON.stringify(data),
@@ -460,6 +555,22 @@ export const api = {
     }
     if (!response.ok || !response.body) {
       const err = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
+      const resumableRunId = String(options.runId || '').trim();
+      if (
+        response.status === 409
+        && resumableRunId
+        && /already completed/i.test(String(err.error || ''))
+      ) {
+        try {
+          const payload = await request(`/agent/runs/${encodeURIComponent(resumableRunId)}`);
+          if (payload?.run?.status === 'completed' && payload.result) {
+            resolve(sanitizeAgentPayload(payload.result));
+            return;
+          }
+        } catch {
+          // Keep the original 409 visible when the completed result cannot be read.
+        }
+      }
       const e = new Error(sanitizePublicErrorText(err.error || `Request failed: ${response.status}`));
       e.status = response.status;
       reject(e);
@@ -471,36 +582,91 @@ export const api = {
     let finalResult = null;
     let receivedDone = false;
     let streamError = null;
-    const handleChunk = (chunk) => {
+    let currentRunId = String(options.runId || '').trim();
+    const readRunState = async () => {
+      if (!currentRunId) return null;
+      try {
+        return await request(`/agent/runs/${encodeURIComponent(currentRunId)}`);
+      } catch {
+        return null;
+      }
+    };
+    const recoverCompletedRun = async () => {
+      const payload = await readRunState();
+      if (payload?.run?.status !== 'completed') return null;
+      if (!payload.result) {
+        const error = new Error('Agent run completed without a saved result');
+        error.status = 502;
+        throw error;
+      }
+      return sanitizeAgentPayload(payload.result);
+    };
+    const consumeEvent = (rawEvent) => {
+      const dataLines = String(rawEvent || '')
+        .split(/\r?\n/)
+        .filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trim());
+      if (dataLines.length === 0) return;
+      const payload = dataLines.join('\n');
+      if (!payload || payload === '[DONE]') return;
+      let event;
+      try {
+        event = JSON.parse(payload);
+      } catch (parseError) {
+        const error = new Error('Agent stream returned invalid event data');
+        error.status = 502;
+        error.cause = parseError;
+        streamError ||= error;
+        return;
+      }
+      // `done` is emitted by the SSE endpoint without a visibility field.
+      // Only model-facing text/step events are filtered by visibility.
+      if (event.type === 'done') {
+        finalResult = sanitizeAgentPayload(event.result || null);
+        receivedDone = true;
+        return;
+      }
+      if (event.type === 'error') {
+        const error = new Error(sanitizePublicErrorText(event.error || 'Agent run failed'));
+        error.status = event.status;
+        streamError = error;
+        return;
+      }
+      if (event.type === 'run') {
+        currentRunId = String(event.runId || '').trim() || currentRunId;
+        handlers.onRunId?.(event.runId);
+        return;
+      }
+      // Model-only events stay hidden. Accept real tool steps from older
+      // stream producers that omitted the visibility field.
+      const isToolStep = (
+        (event.type === 'step' || event.type === 'tool_call' || event.type === 'tool_result')
+        && String(event.tool || event.name || '').trim()
+        && String(event.tool || event.name || '').trim() !== 'agent'
+      );
+      if (
+        (event.visibility !== 'user' && !isToolStep)
+        || event.visible === false
+      ) return;
+      if (event.type === 'text') {
+        handlers.onText?.(event);
+      } else if (event.type === 'step' || event.type === 'tool_call' || event.type === 'tool_result') {
+        handlers.onStep?.(sanitizeAgentPayload(event));
+      }
+    };
+    const handleChunk = (chunk, flush = false) => {
       buffer += chunk;
-      let index;
-      while ((index = buffer.indexOf('\n\n')) >= 0) {
-        const rawEvent = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        for (const line of rawEvent.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const event = JSON.parse(payload);
-            // 模型内部事件永远不应进入用户聊天，即使服务端未来误发了它们。
-            if (event.visibility !== 'user' || event.visible === false) {
-              continue;
-            }
-            if (event.type === 'text') {
-              handlers.onText?.(event);
-            } else if (event.type === 'step') {
-              handlers.onStep?.(sanitizeAgentPayload(event));
-            } else if (event.type === 'done') {
-              finalResult = sanitizeAgentPayload(event.result || null);
-              receivedDone = true;
-            } else if (event.type === 'error') {
-              const error = new Error(sanitizePublicErrorText(event.error || 'Agent run failed'));
-              error.status = event.status;
-              streamError = error;
-            }
-          } catch {}
-        }
+      let boundary;
+      while ((boundary = buffer.match(/\r?\n\r?\n/))) {
+        const rawEvent = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        consumeEvent(rawEvent);
+      }
+      // Some proxies close immediately after writing the final event and omit
+      // the last blank line. Process that tail once the reader reaches EOF.
+      if (flush && buffer.trim()) {
+        consumeEvent(buffer);
+        buffer = '';
       }
     };
     try {
@@ -509,12 +675,22 @@ export const api = {
         if (done) break;
         handleChunk(decoder.decode(value, { stream: true }));
       }
-      handleChunk(decoder.decode());
+      handleChunk(decoder.decode(), true);
       if (streamError) {
+        const recoveredResult = await recoverCompletedRun().catch(() => null);
+        if (recoveredResult) {
+          resolve(recoveredResult);
+          return;
+        }
         reject(streamError);
         return;
       }
       if (!receivedDone) {
+        const recoveredResult = await recoverCompletedRun().catch(() => null);
+        if (recoveredResult) {
+          resolve(recoveredResult);
+          return;
+        }
         const error = new Error('Agent 流式响应中断，请重试');
         error.status = 502;
         reject(error);
@@ -525,6 +701,20 @@ export const api = {
       reject(error);
     }
   }),
+  getAgentRun: (runId) => request(`/agent/runs/${encodeURIComponent(runId)}`),
+  getAgentRunReplay: (runId) => request(`/agent/runs/${encodeURIComponent(runId)}/replay`),
+  createAgentRunShare: (runId, data = {}) => request(`/agent/runs/${encodeURIComponent(runId)}/share`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }),
+  getAgentSharedReplay: (token) => request(`/agent/shares/${encodeURIComponent(token)}/replay`),
+  getAgentRunShowcaseStatus: (runId) => request(`/agent/runs/${encodeURIComponent(runId)}/showcase`),
+  setAgentRunShowcase: (runId, published) => request(`/agent/runs/${encodeURIComponent(runId)}/showcase`, {
+    method: 'POST',
+    body: JSON.stringify({ published }),
+  }),
+  getAgentRunShowcaseVideos: () => request('/agent/showcase/videos'),
+  getAgentRunShowcaseReplay: (runId) => request(`/agent/showcase/videos/${encodeURIComponent(runId)}/replay`),
   runAgent: async (data) => sanitizeAgentPayload(await request('/agent/run', { method: 'POST', body: JSON.stringify(data) })),
   getAgentVideoTask: (jobId) => request(`/agent/video-tasks/${encodeURIComponent(jobId)}`),
 
@@ -568,6 +758,13 @@ export const api = {
   installSkill: (id) => request(`/skills/${id}/install`, { method: 'POST' }),
   generateSkill: (data) => request('/skills/generate', { method: 'POST', body: JSON.stringify(data) }),
   skillExportUrl: (id) => `${BASE}/skills/${id}/export`,
+
+  // Style library
+  getStyles: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/styles${qs ? `?${qs}` : ''}`);
+  },
+  getStyle: (idOrSlug) => request(`/styles/${encodeURIComponent(idOrSlug)}`),
 
   // Stats
   getStats: () => request('/stats'),

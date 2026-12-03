@@ -1290,3 +1290,192 @@
     border-radius: 13px;
   }
 }
+
+/* Selected controls use an orange outline without a filled state. */
+:root[data-theme] :is(
+  .mobile-drawer__lang-btn.active,
+  .mobile-drawer__theme-btn.active,
+  .hero__mode-tab.active,
+  .hero__composer-select-option.is-selected,
+  .explore__mode-tab.is-active,
+  .filter-tabs__tab.active,
+  .category-filter__item.is-active,
+  .style-library__filter.is-active,
+  .generate-modal__mode-btn.active,
+  .generate-modal__model.active,
+  .edit-modal__cat-btn.active,
+  .admin-filter-tabs__btn--active,
+  .ana-range-btn--active,
+  .upload__style-btn.active,
+  .skills__cat.active,
+  .admin-tab__range-btn.active,
+  .balance-page__amount-btn.active,
+  .subscribe-page__cycle-btn.active,
+  .subscribe-card__select-btn.active,
+  .subscribe-card--selected,
+  .subscribe-card--selected:hover,
+  .onboarding-chip.selected,
+  .onboarding-role-card.selected,
+  .asset-card.is-selected,
+  .video-card.is-selected,
+  .storyboard-card.is-active,
+  .settings-panel__nav button.is-active,
+  .settings-panel__theme-option.is-active,
+  .workflow-nav__item.is-active,
+  .showcase__filters button.is-active,
+  .chat__composer-picker-ratio-option.is-selected,
+  .chat__composer-picker-value-option.is-selected,
+  .chat__composer-picker-option.is-selected,
+  .workspace__icon-button.is-active,
+  .workspace__icon-button--theme[aria-pressed='true'],
+  .workspace__avatar.is-active,
+  .workspace__theme-switch button.is-active,
+  .editor-desk__mode-switch button.is-active,
+  .editor-tool-button.is-active,
+  .editor-version.is-active,
+  .agent-replay__controls .agent-replay__speeds button.is-active,
+  .agent-replay__event.is-active,
+  .video-studio__transport-button.is-active,
+  .video-studio__timeline-tool.is-active,
+  .video-studio__aspect-options button.is-active,
+  .video-studio__segmented-options button.is-active,
+  .video-studio__mobile-nav button.is-active,
+  .video-studio__stage-view-controls button.is-active,
+  .video-studio__caption-presets button.is-active,
+  .replay-lab__source-switcher > button.is-active,
+  .replay-lab__player-controls .replay-lab__speed button.is-active,
+  .shared-replay__replay-speeds button.is-active,
+  .shared-replay__replay-event.is-active,
+  .canvas-workspace-page__tool.is-active,
+  .canvas-style-library__category.is-active,
+  .canvas-style-library__card.is-selected,
+  .canvas-workspace-page .canvas-left-panel .left-panel-tab.is-active,
+  .legal__mobile-tab.is-active
+) {
+  border: 1px solid var(--brand);
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-theme] :is(
+  .hero__mode-tab.active,
+  .explore__mode-tab.is-active,
+  .edit-modal__cat-btn.active,
+  .upload__style-btn.active,
+  .skills__cat.active,
+  .admin-tab__range-btn.active,
+  .admin-filter-tabs__btn--active,
+  .ana-range-btn--active,
+  .subscribe-page__cycle-btn.active,
+  .subscribe-card__select-btn.active,
+  .subscribe-card--selected,
+  .subscribe-card--selected:hover,
+  .onboarding-role-card.selected,
+  .canvas-style-library__category.is-active
+) {
+  color: var(--foreground);
+}
+
+:root[data-theme] .onboarding-chip.selected::after {
+  box-shadow: none;
+}
+
+:root[data-theme] .onboarding-chip.selected,
+:root[data-theme] .onboarding-chip.selected:hover {
+  font-weight: 500;
+  transform: none;
+  box-shadow: none;
+}
+
+:root[data-theme] .onboarding-role-card.selected {
+  transform: none;
+}
+
+:root[data-theme] .onboarding-role-card.selected::before {
+  opacity: 0;
+}
+
+:root[data-theme] .onboarding-role-card.selected .onboarding-role-card__icon-wrap {
+  background: var(--color-bg);
+  border-color: var(--color-border);
+  transform: none;
+}
+
+:root[data-theme] .shared-replay__replay-event.is-active .shared-replay__replay-event-index {
+  background: transparent;
+}
+
+:root[data-theme] .video-studio__mobile-nav button.is-active::after {
+  display: none;
+}
+
+:root[data-theme] :is(
+  .mobile-drawer__lang-btn.active,
+  .mobile-drawer__theme-btn.active,
+  .hero__mode-tab.active,
+  .hero__composer-select-option.is-selected,
+  .explore__mode-tab.is-active,
+  .filter-tabs__tab.active,
+  .category-filter__item.is-active,
+  .style-library__filter.is-active,
+  .generate-modal__mode-btn.active,
+  .generate-modal__model.active,
+  .edit-modal__cat-btn.active,
+  .admin-filter-tabs__btn--active,
+  .ana-range-btn--active,
+  .upload__style-btn.active,
+  .skills__cat.active,
+  .admin-tab__range-btn.active,
+  .balance-page__amount-btn.active,
+  .subscribe-page__cycle-btn.active,
+  .subscribe-card__select-btn.active,
+  .subscribe-card--selected,
+  .subscribe-card--selected:hover,
+  .onboarding-chip.selected,
+  .onboarding-role-card.selected,
+  .video-card.is-selected,
+  .settings-panel__nav button.is-active,
+  .settings-panel__theme-option.is-active,
+  .workflow-nav__item.is-active,
+  .showcase__filters button.is-active,
+  .chat__composer-picker-ratio-option.is-selected,
+  .chat__composer-picker-value-option.is-selected,
+  .chat__composer-picker-option.is-selected,
+  .workspace__icon-button.is-active,
+  .workspace__icon-button--theme[aria-pressed='true'],
+  .workspace__avatar.is-active,
+  .workspace__theme-switch button.is-active,
+  .editor-desk__mode-switch button.is-active,
+  .editor-tool-button.is-active,
+  .editor-version.is-active,
+  .agent-replay__controls .agent-replay__speeds button.is-active,
+  .agent-replay__event.is-active,
+  .video-studio__transport-button.is-active,
+  .video-studio__timeline-tool.is-active,
+  .video-studio__aspect-options button.is-active,
+  .video-studio__segmented-options button.is-active,
+  .video-studio__mobile-nav button.is-active,
+  .video-studio__stage-view-controls button.is-active,
+  .video-studio__caption-presets button.is-active,
+  .replay-lab__source-switcher > button.is-active,
+  .replay-lab__player-controls .replay-lab__speed button.is-active,
+  .shared-replay__replay-speeds button.is-active,
+  .shared-replay__replay-event.is-active,
+  .canvas-workspace-page__tool.is-active,
+  .canvas-style-library__category.is-active,
+  .canvas-style-library__card.is-selected,
+  .canvas-workspace-page .canvas-left-panel .left-panel-tab.is-active,
+  .legal__mobile-tab.is-active
+):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+:root[data-theme='studio'] .filter-tabs--primary .filter-tabs__tab.active,
+:root[data-theme='studio'] .filter-tabs--primary .filter-tabs__tab.active:hover,
+:root[data-theme='studio'] .filter-tabs--secondary .filter-tabs__tab.active,
+:root[data-theme='studio'] .filter-tabs--secondary .filter-tabs__tab.active:hover {
+  border: 1px solid var(--brand);
+  background: transparent;
+  box-shadow: none;
+}

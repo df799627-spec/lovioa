@@ -3,8 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../../context/AppContext';
 import Hero from '../../components/Hero/Hero';
+import VideoShowcase from '../../components/VideoShowcase/VideoShowcase';
+import StyleLibrary from '../../components/StyleLibrary/StyleLibrary';
 import FilterTabs from '../../components/FilterTabs/FilterTabs';
 import PromptGrid from '../../components/PromptGrid/PromptGrid';
+import ScrollToTop from '../../components/ScrollToTop/ScrollToTop';
 import SEO, { imageGalleryJsonLd } from '../../components/SEO/SEO';
 import {
   EXPLORE_CATEGORIES,
@@ -26,6 +29,15 @@ function useDebounce(value, delay) {
     return () => clearTimeout(timer);
   }, [value, delay]);
   return debouncedValue;
+}
+
+function hasRenderableImage(prompt) {
+  const imageUrl = String(prompt?.imageUrl || '').trim().toLowerCase();
+  return Boolean(imageUrl)
+    && !imageUrl.startsWith('data:')
+    && imageUrl !== '/image-placeholder.svg'
+    && !imageUrl.includes('/test-generated/')
+    && !imageUrl.includes('test.png');
 }
 
 export default function Explore() {
@@ -166,7 +178,8 @@ export default function Explore() {
     // Search results are global; apply the commercial category locally.
     if (apiPrompts !== null) {
       const searchResults = apiPrompts.filter(prompt =>
-        matchesExploreCategory(prompt, activeCategory)
+        hasRenderableImage(prompt)
+        && matchesExploreCategory(prompt, activeCategory)
         && matchesSubcategory(prompt, activeSubcategoryOption)
       );
       return searchResults;
@@ -174,16 +187,13 @@ export default function Explore() {
 
     let result = [...displayPrompts];
 
-    // Curated commercial prompts are the primary feed for each business category.
-    // Legacy/API prompts remain available as a fallback for categories without
-    // curated content and continue to power the Featured aggregate view.
+    // The explore page is an image gallery. Do not put prompt-only records or
+    // placeholder assets ahead of real gallery images.
+    result = result.filter(hasRenderableImage);
     if (activeCategory !== 'featured') {
-      const curated = result.filter(prompt => prompt.exploreCategory === activeCategory);
-      result = curated.length > 0
-        ? curated
-        : result.filter(prompt => matchesExploreCategory(prompt, activeCategory));
-    } else {
-      result = result.filter(prompt => matchesExploreCategory(prompt, activeCategory));
+      result = result.filter(prompt =>
+        matchesExploreCategory(prompt, activeCategory)
+      );
     }
     result = result.filter(prompt => matchesSubcategory(prompt, activeSubcategoryOption));
 
@@ -212,6 +222,8 @@ export default function Explore() {
       <div className="explore">
         <Hero />
         <main className="explore__main container">
+          <VideoShowcase />
+          <StyleLibrary />
           {/* Section header */}
           <div className="explore__header">
             <p className="explore__section-label">
@@ -287,6 +299,7 @@ export default function Explore() {
 
         <PromptGrid prompts={filteredPrompts} loading={displayLoading} />
       </main>
+      <ScrollToTop />
     </div>
     </>
   );

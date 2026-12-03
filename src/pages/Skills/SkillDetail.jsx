@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Download, Heart, Share2, Copy, Check, Sparkles, Bot, Lock, FileEdit, Pencil, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useApp } from '../../context/AppContext';
+import Avatar from '../../components/Avatar/Avatar';
 import { showToast } from '../../App';
 import './Skills.css';
 
@@ -117,9 +118,14 @@ export default function SkillDetail() {
           </div>
           <div className="skills__detail-meta">
             <span className="skills__card-author">
-              {skill.author.avatar
-                ? <img src={skill.author.avatar} alt="" className="skills__card-avatar" />
-                : <span className="skills__card-avatar skills__card-avatar--letter">{(skill.author.name || 'A')[0].toUpperCase()}</span>}
+              <Avatar
+                src={skill.author.avatar}
+                alt={skill.author.name}
+                name={skill.author.name}
+                seed={skill.author.userId || skill.author.name}
+                className="skills__card-avatar"
+                iconSize={12}
+              />
               {t('skills.card.by')} {skill.author.name}
             </span>
             <span>v{skill.version}</span>

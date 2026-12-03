@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowDown,
   ArrowUp,
+  CheckCircle2,
   Check,
   ChevronDown,
   Coins,
@@ -12,28 +15,43 @@ import {
   Crop,
   Download,
   Eraser,
+  Eye,
+  EyeOff,
+  FileText,
   FilePlus2,
   Film,
   Frame,
+  BookOpen,
+  Image,
   ImagePlus,
   ListTodo,
+  Lock,
   LogOut,
   LoaderCircle,
   Maximize2,
+  Minimize2,
   Moon,
   MoreHorizontal,
+  Pause,
   Paperclip,
   Palette,
   Pencil,
   Play,
   Plus,
+  RotateCw,
   Save,
+  Search,
   Scissors,
+  SkipBack,
+  SkipForward,
   SlidersHorizontal,
+  Star,
   Sparkles,
   Sun,
   Square,
+  Terminal,
   Trash2,
+  Unlock,
   UserRound,
   Upload,
   WandSparkles,
@@ -52,9 +70,8 @@ import {
 } from '../../config/imageModels';
 import {
   DEFAULT_VIDEO_MODEL,
-  getVideoModelConfig,
+  isDoubaoVideoModel,
   isVideoModel,
-  VIDEO_ASPECT_RATIOS,
   VIDEO_MODEL_OPTIONS,
 } from '../../config/videoModels';
 import { DEFAULT_AGENT_ID } from '../../config/agents';
@@ -76,11 +93,48 @@ import {
   extractReferenceMentionTokens,
   formatReferenceMentionsForDisplay,
 } from '../../utils/mentionTokens';
+import {
+  buildStoryboardTailFrameBinding,
+  ensureStoryboardTailFrameMention,
+  getStoryboardContinuityContext,
+  getStoryboardContinuityMode,
+  getStoryboardTailFrameAlias,
+  removeStoryboardTailFrameMention,
+} from '../../utils/storyboardContinuity';
+import MentionEditor from '../../components/MentionEditor/MentionEditor';
+import MentionInput from '../../components/MentionInput/MentionInput';
+import MentionMenu, {
+  buildMentionReferences,
+  filterMentionReferences,
+  getMentionCategories,
+  getMentionTrigger,
+} from '../../huixing/components/chat/MentionMenu';
+import WorkflowNav from '../../components/WorkflowNav/WorkflowNav';
+import { syncWorkspaceAgentToCanvas } from '../../huixing/lib/workspaceCanvasBridge';
 import './Workspace.css';
 
 const SHOTS_STORAGE_KEY = 'lovioa_workspace_shots';
 const IMAGES_STORAGE_KEY = 'lovioa_workspace_images';
 const REFERENCE_ASSETS_STORAGE_KEY = WORKSPACE_REFERENCE_ASSETS_STORAGE_KEY;
+
+function normalizeWorkspaceModelKey(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s._·-]+/g, '');
+}
+
+function canonicalWorkspaceModelId(value) {
+  const candidate = String(value || '').trim();
+  if (!candidate) return '';
+  const normalized = normalizeWorkspaceModelKey(candidate);
+  const option = [...VIDEO_MODEL_OPTIONS, ...VISIBLE_IMAGE_MODEL_OPTIONS].find(item => (
+    [item.value, item.label, item.displayName, item.shortLabel, ...(item.legacyLabels || [])]
+      .filter(Boolean)
+      .some(alias => normalizeWorkspaceModelKey(alias) === normalized)
+  ));
+  return option?.value || candidate;
+}
 const HIDDEN_IMAGES_STORAGE_KEY = 'lovioa_workspace_hidden_images';
 const HIDDEN_IMAGE_IDS_STORAGE_KEY = 'lovioa_workspace_hidden_image_ids';
 const VIDEOS_STORAGE_KEY = 'lovioa_workspace_videos';
@@ -103,7 +157,179 @@ const PLACEHOLDER_SHOT_TITLES = [
 const DEFAULT_WORKSPACE_SETTINGS = {
   compactLayout: false,
   autoScrollChat: true,
+  carryPreviousTailFrame: true,
 };
+
+function captureVideoPoster(source) {
+  return new Promise((resolve, reject) => {
+    const isBlobSource = typeof Blob !== 'undefined' && source instanceof Blob;
+    const objectUrl = isBlobSource ? URL.createObjectURL(source) : '';
+    const url = objectUrl || String(source || '').trim();
+    if (!url || typeof document === 'undefined') {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      reject(new Error('video source is empty'));
+      return;
+    }
+
+    const video = document.createElement('video');
+    let settled = false;
+    let timeoutId = null;
+
+    const cleanup = () => {
+      if (timeoutId) window.clearTimeout(timeoutId);
+      video.removeAttribute('src');
+      video.load();
+      video.remove();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error instanceof Error ? error : new Error('video poster capture failed'));
+    };
+
+    const capture = () => {
+      if (settled || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      try {
+        const maxWidth = 640;
+        const scale = Math.min(1, maxWidth / video.videoWidth);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('video poster canvas unavailable');
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const poster = canvas.toDataURL('image/jpeg', 0.82);
+        settled = true;
+        cleanup();
+        resolve(poster);
+      } catch (error) {
+        fail(error);
+      }
+    };
+
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    if (!isBlobSource && (/^(https?:)?\/\//i.test(url) || url.startsWith('/'))) {
+      video.crossOrigin = 'anonymous';
+    }
+    video.addEventListener('error', () => {
+      fail(new Error(`video poster source failed: ${url}`));
+    }, { once: true });
+    video.addEventListener('loadedmetadata', () => {
+      const duration = Number(video.duration);
+      const seekTime = Number.isFinite(duration) && duration > 0
+        ? Math.min(Math.max(duration * 0.08, 0.05), 1)
+        : 0;
+      if (seekTime > 0) {
+        video.addEventListener('seeked', capture, { once: true });
+        video.currentTime = seekTime;
+      } else {
+        capture();
+      }
+    }, { once: true });
+    video.addEventListener('loadeddata', capture, { once: true });
+    timeoutId = window.setTimeout(() => {
+      fail(new Error('video poster capture timed out'));
+    }, 8000);
+    video.src = url;
+    video.load();
+  });
+}
+
+function createUnknownVideoCapabilities(reasonCode = 'capability_unavailable') {
+  const models = VIDEO_MODEL_OPTIONS.map(option => {
+    const resolutions = Array.isArray(option.resolutions) ? option.resolutions : [];
+    const aspectRatios = Array.isArray(option.aspectRatios) ? option.aspectRatios : [];
+    const durations = Array.isArray(option.durations) ? option.durations : [];
+    const fallbackProvider = `unknown_${option.value}`;
+    const providerDurations = { [fallbackProvider]: durations };
+    const combinations = resolutions.flatMap(resolution => aspectRatios.map(aspectRatio => ({
+      resolution,
+      aspectRatio,
+      durations,
+      providers: [fallbackProvider],
+      providerDurations,
+    })));
+    const durationsByResolution = Object.fromEntries(
+      resolutions.map(resolution => [resolution, durations]),
+    );
+    const durationsByResolutionAndAspectRatio = Object.fromEntries(
+      resolutions.map(resolution => [
+        resolution,
+        Object.fromEntries(aspectRatios.map(aspectRatio => [aspectRatio, durations])),
+      ]),
+    );
+
+    return {
+      ...option,
+      // Only an explicit false disables a model. Missing live data means
+      // routing is unknown and the backend must decide at submit time.
+      availabilityReasonCode: reasonCode,
+      combinations,
+      durations,
+      durationsByResolution,
+      durationsByResolutionAndAspectRatio,
+      resolutions,
+      aspectRatios,
+      // This is only a UI capability envelope. The server never receives
+      // this provider ID and still resolves real providers at submit time.
+      providers: [{
+        provider: fallbackProvider,
+        resolutions,
+        aspectRatios,
+        durations,
+        maxReferenceImages: option.maxReferenceImages ?? null,
+        maxReferenceVideos: null,
+        maxReferenceAudios: null,
+        maxReferenceTotal: null,
+        referenceVideoRequiresImage: false,
+        referenceAudioRequiresImage: false,
+        supportsReferenceImages: true,
+        supportsReferenceVideos: true,
+        supportsReferenceAudio: true,
+      }],
+    };
+  });
+
+  return {
+    model: DEFAULT_VIDEO_MODEL,
+    defaultModel: DEFAULT_VIDEO_MODEL,
+    durations: VIDEO_MODEL_OPTIONS[0]?.durations || [],
+    models,
+  };
+}
+
+function mergeVideoCapabilities(capabilities) {
+  const runtimeModels = Array.isArray(capabilities?.models)
+    ? capabilities.models.filter(option => option?.value)
+    : [];
+  const runtimeByValue = new Map(runtimeModels.map(option => [option.value, option]));
+  const staticValues = new Set(VIDEO_MODEL_OPTIONS.map(option => option.value));
+  const models = VIDEO_MODEL_OPTIONS.map(option => {
+    const runtimeModel = runtimeByValue.get(option.value);
+    return {
+      ...option,
+      ...(runtimeModel || {}),
+      available: runtimeModel ? runtimeModel.available !== false : false,
+      ...(runtimeModel ? {} : {
+        availabilityReasonCode: 'not_reported',
+      }),
+    };
+  });
+
+  runtimeModels.forEach(option => {
+    if (!staticValues.has(option.value)) models.push(option);
+  });
+
+  return {
+    ...capabilities,
+    models,
+  };
+}
 
 function normalizeWorkspaceSettings(value) {
   const stored = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -111,6 +337,7 @@ function normalizeWorkspaceSettings(value) {
     ...DEFAULT_WORKSPACE_SETTINGS,
     compactLayout: stored.compactLayout === true,
     autoScrollChat: stored.autoScrollChat !== false,
+    carryPreviousTailFrame: stored.carryPreviousTailFrame !== false,
   };
 }
 
@@ -212,18 +439,58 @@ function getConversationStorageKey(userId) {
   return `${CONVERSATIONS_STORAGE_KEY}:${String(userId || 'anonymous')}`;
 }
 
+function withWorkspaceTimeout(promise, timeoutMs, message) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = window.setTimeout(() => {
+      const error = new Error(message);
+      error.code = 'WORKSPACE_LOAD_TIMEOUT';
+      reject(error);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) window.clearTimeout(timer);
+  });
+}
+
 function normalizeStoredMessages(messages) {
   return (Array.isArray(messages) ? messages : [])
     .filter(message => message && (message.role === 'user' || message.role === 'assistant'))
     .map(message => sanitizeStoredWorkspaceValue(message))
-    .map(message => message.status === 'running'
-      ? {
-        ...message,
-        status: 'failed',
-        text: i18n.t('workspace.conversation.interrupted'),
-        steps: [],
-      }
-      : message);
+    .map(message => {
+      const normalizedEvents = Array.isArray(message.runEvents)
+        ? message.runEvents
+          .slice(-160)
+          .map((event, index) => normalizeAgentRunEvent(event, index))
+          .filter(Boolean)
+        : null;
+      const text = String(message.text || '').trim();
+      const legacyInterrupted = message.status === 'failed'
+        && (
+          text === '页面刷新时这条任务被中断，请重新发送。'
+          || text === 'This task was interrupted when the page refreshed. Please send it again.'
+        );
+      const transientAgentStatus = message.role === 'assistant'
+        && ['running', 'loading', 'pending', 'queued', 'thinking', 'streaming']
+          .includes(String(message.status || '').trim().toLowerCase());
+      const storedEndedAt = message.endedAt === null || message.endedAt === undefined
+        ? NaN
+        : Number(message.endedAt);
+      const nextMessage = normalizedEvents
+        ? { ...message, runEvents: normalizedEvents }
+        : message;
+      return transientAgentStatus || legacyInterrupted
+        ? {
+          ...nextMessage,
+          status: 'interrupted',
+          interrupted: true,
+          resumable: Boolean(nextMessage.runId),
+          endedAt: Number.isFinite(storedEndedAt)
+            ? storedEndedAt
+            : Date.now(),
+        }
+        : nextMessage;
+    });
 }
 
 function readConversations(userId) {
@@ -262,6 +529,39 @@ function normalizeRemoteConversations(conversations) {
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
+function mergeConversationSnapshots(remoteConversations, localConversations, forcedLocalIds = new Set()) {
+  const localById = new Map(
+    (Array.isArray(localConversations) ? localConversations : [])
+      .filter(conversation => conversation?.id)
+      .map(conversation => [conversation.id, conversation]),
+  );
+  const localWins = new Set();
+  const merged = (Array.isArray(remoteConversations) ? remoteConversations : []).map(remote => {
+    const local = localById.get(remote.id);
+    if (!local) return remote;
+    if (forcedLocalIds.has(local.id)) {
+      localWins.add(local.id);
+      return local;
+    }
+    const localTime = Date.parse(local.updatedAt || '');
+    const remoteTime = Date.parse(remote.updatedAt || '');
+    const localIsNewer = Number.isFinite(localTime)
+      && (!Number.isFinite(remoteTime) || localTime > remoteTime);
+    const sameTimestampWithNewerContent = localTime === remoteTime
+      && Number(local.version || 0) >= Number(remote.version || 0)
+      && conversationContentFingerprint(local) !== conversationContentFingerprint(remote);
+    if (localIsNewer || sameTimestampWithNewerContent) {
+      localWins.add(local.id);
+      return local;
+    }
+    return remote;
+  });
+  return {
+    conversations: merged,
+    localWins,
+  };
+}
+
 function saveConversationCache(userId, conversations) {
   try {
     localStorage.setItem(getConversationStorageKey(userId), JSON.stringify(conversations.slice(0, 200)));
@@ -278,16 +578,9 @@ function getConversationTitle(messages, fallback = i18n.t('workspace.conversatio
     : fallback;
 }
 
-// 持久化规范形：running 中的 assistant 消息是瞬态（每次 step 更新 text/steps），
-// 保存它没有价值（刷新后 normalizeStoredMessages 会作废），还导致任务运行期间
-// 每个 step 都触发一轮全量对比 + 保存。对比和快照一律用规范形，任务终结时
-// status 变化自然产生一次真实保存。
+// 运行中的 assistant 消息也要保存：刷新后要能还原最近一步，而不是伪装成失败。
 function canonicalMessagesForSave(messages) {
-  return (Array.isArray(messages) ? messages : []).map(message => (
-    message?.status === 'running'
-      ? { ...message, text: '', steps: [] }
-      : message
-  ));
+  return (Array.isArray(messages) ? messages : []).map(message => ({ ...message }));
 }
 
 function conversationMessagesEqual(left, right) {
@@ -355,6 +648,17 @@ function stripTransientWorkspace(value) {
 }
 
 // 对话级工作区资产快照：每个对话独享一套分镜/参考资产/图片/视频。
+function mergeStoryboardShotLists(...lists) {
+  const merged = new Map();
+  lists.flatMap(list => (Array.isArray(list) ? list : [])).forEach(shot => {
+    if (!shot || typeof shot !== 'object') return;
+    const id = String(shot.id || '').trim();
+    if (!id) return;
+    if (!merged.has(id)) merged.set(id, shot);
+  });
+  return [...merged.values()];
+}
+
 function normalizeConversationWorkspace(value) {
   const source = sanitizeStoredWorkspaceValue(value);
   const workspace = source && typeof source === 'object' && !Array.isArray(source) ? source : {};
@@ -378,16 +682,35 @@ function normalizeConversationWorkspace(value) {
       };
     })
     : [];
+  const shots = mergeStoryboardShotLists(workspace.shots)
+    .map((shot, index) => ({
+      ...shot,
+      scene: String(index + 1).padStart(2, '0'),
+    }));
   return {
-    shots: Array.isArray(workspace.shots) ? workspace.shots : [],
+    shots,
     referenceAssets: Array.isArray(workspace.referenceAssets) ? workspace.referenceAssets : [],
     agentOutputs,
     images: Array.isArray(workspace.images) ? workspace.images : [],
     videos: Array.isArray(workspace.videos) ? workspace.videos : [],
+    files: Array.isArray(workspace.files) ? workspace.files : [],
+    agentFileIds: Array.isArray(workspace.agentFileIds) ? workspace.agentFileIds : [],
+    videoStudio: workspace.videoStudio && typeof workspace.videoStudio === 'object'
+      ? workspace.videoStudio
+      : null,
   };
 }
 
-function buildConversationWorkspace({ storyboardShots: shots, referenceAssets, agentOutputs, uploadedImages: images, uploadedVideos: videos }) {
+function buildConversationWorkspace({
+  storyboardShots: shots,
+  referenceAssets,
+  agentOutputs,
+  uploadedImages: images,
+  uploadedVideos: videos,
+  uploadedFiles: files,
+  agentFileIds,
+  videoStudio = null,
+}) {
   const generatedVideos = (Array.isArray(agentOutputs) ? agentOutputs : [])
     .filter(output => output?.type === 'video' && !isMissingVideoSource(output.src))
     .map(output => ({
@@ -395,8 +718,14 @@ function buildConversationWorkspace({ storyboardShots: shots, referenceAssets, a
       title: output.title || output.label || 'Agent 视频',
       meta: output.meta || '',
       src: output.src,
+      ...(output.poster ? { poster: output.poster } : {}),
+      ...(output.thumbnail ? { thumbnail: output.thumbnail } : {}),
+      ...(output.thumbnailUrl ? { thumbnailUrl: output.thumbnailUrl } : {}),
       shotId: output.shotId || '',
       storyboardId: output.storyboardId || '',
+      videoJobId: output.videoJobId || '',
+      model: output.model || '',
+      duration: output.duration || '',
       prompt: output.prompt || '',
       createdAt: output.createdAt,
     }));
@@ -406,6 +735,9 @@ function buildConversationWorkspace({ storyboardShots: shots, referenceAssets, a
     agentOutputs,
     images,
     videos: [...(Array.isArray(videos) ? videos : []), ...generatedVideos],
+    files,
+    agentFileIds,
+    videoStudio,
   });
 }
 
@@ -417,6 +749,8 @@ function readLegacyConversationWorkspace() {
     agentOutputs: readStoredArray(WORKSPACE_AGENT_OUTPUTS_STORAGE_KEY),
     images: readArray(IMAGES_STORAGE_KEY),
     videos: readArray(VIDEOS_STORAGE_KEY),
+    files: [],
+    agentFileIds: [],
   });
 }
 
@@ -471,6 +805,14 @@ function formatDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return i18n.t('workspace.status.justNow');
   return date.toLocaleDateString(i18n.language || 'en', { month: 'numeric', day: 'numeric' });
+}
+
+function formatFileSize(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatQueueTime(value) {
@@ -624,6 +966,22 @@ function getStoredImageSourceType(item) {
   return 'uploaded';
 }
 
+function getGeneratedImageVersionGroupKey(item) {
+  const shotId = String(
+    item?.storyboardShotId
+      || item?.generationOptions?.storyboardShotId
+      || '',
+  ).trim();
+  if (shotId) return `shot:${shotId}`;
+
+  const referenceIds = getGenerationReferenceIds(item);
+  if (referenceIds.length > 0) {
+    return `reference:${[...new Set(referenceIds)].sort().join(',')}`;
+  }
+
+  return `history:${String(item?.id || item?.jobId || item?.imageUrl || 'unassigned')}`;
+}
+
 function stripImageSourceSuffix(value) {
   return String(value || '')
     .replace(/\s*(?:·|-)\s*(?:裁剪|crop|尾帧|tail\s*frame)$/i, '')
@@ -680,6 +1038,13 @@ function findImageForReferenceMention(mentionName, {
   const getImageAliases = image => [
     image.title,
     image.name,
+    image.mention,
+    image.sourceType === 'tailFrame' && (image.sourceShotScene || image.sourceShotId)
+      ? getStoryboardTailFrameAlias({
+        scene: image.sourceShotScene,
+        id: image.sourceShotId || image.storyboardShotId,
+      })
+      : '',
   ]
     .map(normalizeReferenceMentionName)
     .filter(Boolean);
@@ -690,154 +1055,6 @@ function findImageForReferenceMention(mentionName, {
     .some(alias => alias.includes(normalizedMentionName) || normalizedMentionName.includes(alias)));
   if (fuzzyImage) return fuzzyImage;
   return null;
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/[&<>"']/g, character => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[character]))
-    .replace(/\r\n?/g, '\n')
-    .replace(/\n/g, '<br>');
-}
-
-function renderPromptHtml(value) {
-  const text = String(value || '');
-  const mentionPattern = /(^|[\s（(《【「,，。.、;；!！?？\u3400-\u9fff])(@asset\[[^\]\s]+\]|@[^\s@，。！？,.;；：（）[\]【】<>"]+)/gu;
-  const parts = [];
-  let lastIndex = 0;
-  let match;
-
-  while ((match = mentionPattern.exec(text)) !== null) {
-    const prefix = match[1];
-    const mentionText = match[2];
-    if (match.index > lastIndex) parts.push(escapeHtml(text.slice(lastIndex, match.index)));
-    if (prefix) parts.push(escapeHtml(prefix));
-    parts.push(
-      `<span class="chat__prompt-reference-link" data-mention="${escapeHtml(mentionText)}" role="link">${escapeHtml(mentionText)}</span>`,
-    );
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < text.length) parts.push(escapeHtml(text.slice(lastIndex)));
-  return parts.join('');
-}
-
-function getEditableNodeTextLength(node) {
-  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue.length;
-  if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BR') return 1;
-  return [...node.childNodes].reduce((total, child) => total + getEditableNodeTextLength(child), 0);
-}
-
-function getEditableText(root) {
-  return [...root.childNodes].map(child => {
-    if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') return '\n';
-    if (child.nodeType === Node.TEXT_NODE) return child.nodeValue;
-    return getEditableText(child);
-  }).join('');
-}
-
-function getEditableSelectionOffset(root) {
-  const selection = window.getSelection();
-  if (!selection?.rangeCount || !root.contains(selection.anchorNode)) {
-    return getEditableText(root).length;
-  }
-
-  const getOffset = (container, offset) => {
-    let total = container.nodeType === Node.TEXT_NODE
-      ? offset
-      : [...container.childNodes]
-        .slice(0, offset)
-        .reduce((sum, child) => sum + getEditableNodeTextLength(child), 0);
-    let current = container;
-
-    while (current && current !== root) {
-      let sibling = current.previousSibling;
-      while (sibling) {
-        total += getEditableNodeTextLength(sibling);
-        sibling = sibling.previousSibling;
-      }
-      current = current.parentNode;
-    }
-    return total;
-  };
-
-  return getOffset(selection.anchorNode, selection.anchorOffset);
-}
-
-function setEditableSelectionOffset(root, offset) {
-  const selection = window.getSelection();
-  if (!selection) return;
-
-  const range = document.createRange();
-  let remaining = Math.max(0, Number(offset) || 0);
-
-  const placeCaret = (parent) => {
-    for (const child of parent.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        const length = child.nodeValue.length;
-        if (remaining <= length) {
-          range.setStart(child, remaining);
-          return true;
-        }
-        remaining -= length;
-        continue;
-      }
-      if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') {
-        if (remaining <= 1) {
-          if (remaining === 0) {
-            range.setStartBefore(child);
-          } else {
-            range.setStartAfter(child);
-          }
-          return true;
-        }
-        remaining -= 1;
-        continue;
-      }
-      if (placeCaret(child)) return true;
-    }
-    return false;
-  };
-
-  if (!placeCaret(root)) {
-    range.selectNodeContents(root);
-    range.collapse(false);
-  }
-  range.collapse(true);
-  selection.removeAllRanges();
-  selection.addRange(range);
-}
-
-function insertEditableText(root, value) {
-  const selection = window.getSelection();
-  const range = document.createRange();
-  const hasSelection = Boolean(
-    selection?.rangeCount
-    && root.contains(selection.anchorNode)
-    && root.contains(selection.focusNode),
-  );
-
-  if (hasSelection) {
-    range.setStart(selection.getRangeAt(0).startContainer, selection.getRangeAt(0).startOffset);
-    range.setEnd(selection.getRangeAt(0).endContainer, selection.getRangeAt(0).endOffset);
-  } else {
-    range.selectNodeContents(root);
-    range.collapse(false);
-  }
-
-  range.deleteContents();
-  const textNode = document.createTextNode(value);
-  range.insertNode(textNode);
-  range.setStartAfter(textNode);
-  range.collapse(true);
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-  root.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 function getShotReferenceMentionText(shot) {
@@ -873,27 +1090,224 @@ function getToolLabel(tool) {
     update_storyboard: i18n.t('workspace.agentTools.updateStoryboard'),
     delete_image: i18n.t('workspace.agentTools.deleteImage'),
     delete_storyboard: i18n.t('workspace.agentTools.deleteStoryboard'),
+    search_skills: i18n.t('workspace.agentTools.searchSkills'),
+    load_skill: i18n.t('workspace.agentTools.loadSkill'),
+    search_styles: i18n.t('workspace.agentTools.searchStyles'),
+    load_style: i18n.t('workspace.agentTools.loadStyle'),
   }[tool] || tool;
 }
 
+const RUNNING_AGENT_STEP_STATUSES = new Set([
+  'running',
+  'thinking',
+  'retrying',
+  'pending',
+  'queued',
+  'starting',
+  'started',
+  'executing',
+  'in_progress',
+  'tool_call',
+  'tool_calling',
+  'streaming',
+]);
+
 function getAgentStepState(status) {
   const normalized = String(status || '').trim().toLowerCase();
-  if (['running', 'thinking', 'retrying'].includes(normalized)) return 'running';
+  if (RUNNING_AGENT_STEP_STATUSES.has(normalized)) return 'running';
+  if (['cancelled', 'canceled', 'aborted', 'interrupted'].includes(normalized)) return 'cancelled';
   if (normalized === 'failed') return 'failed';
+  if (normalized === 'unknown') return 'unknown';
   return 'completed';
+}
+
+function getAssistantDisplayStatus(message) {
+  if (!message || message.role !== 'assistant') return message?.status || '';
+  if (message.cancelled === true) return 'cancelled';
+  if (message.interrupted === true && message.status === 'running') return 'interrupted';
+  return message.status || '';
 }
 
 function getAgentStepStatusLabel(status, translate) {
   const normalized = String(status || '').trim().toLowerCase();
-  const key = ['running', 'thinking', 'retrying', 'completed', 'failed'].includes(normalized)
-    ? normalized
-    : 'completed';
+  const key = RUNNING_AGENT_STEP_STATUSES.has(normalized)
+    ? 'running'
+    : ['completed', 'failed', 'cancelled', 'unknown'].includes(normalized)
+      ? normalized
+      : 'completed';
   return translate(`conversation.stepStatus.${key}`);
 }
 
-function getAgentStepDetail(step) {
-  const detail = step?.message || step?.result?.message || step?.result?.error || '';
-  return String(detail || '').trim();
+function compactAgentUserText(value, maxLength = 84) {
+  const text = String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text || /^[\[{]/.test(text)) return '';
+  return text.length <= maxLength
+    ? text
+    : `${text.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function getAgentStepResultSummary(step) {
+  if (getAgentStepState(step?.status) === 'running') return '';
+  const result = step?.result;
+  const resultMessage = typeof result === 'string'
+    ? result
+    : result && typeof result === 'object' && !Array.isArray(result)
+      ? result.message || result.error
+      : '';
+  return compactAgentUserText(resultMessage || step?.message);
+}
+
+function getAgentStepSummary(step, translate) {
+  const tool = String(step?.tool || 'agent').trim();
+  const label = getToolLabel(tool);
+  const groupCount = Number(step?.groupCount || 0);
+  if (groupCount > 1) {
+    return translate('conversation.activityBatchToolSummary', {
+      count: groupCount,
+      tool: label,
+    });
+  }
+  const resultSummary = getAgentStepResultSummary(step);
+  if (resultSummary) return resultSummary;
+  const rawSummary = String(step?.summary || '').trim();
+  if (rawSummary && rawSummary !== tool && rawSummary !== label) {
+    return compactAgentUserText(rawSummary) || label;
+  }
+  const fallbackKey = {
+    read_workspace: 'readWorkspace',
+    read_image: 'readImage',
+    read_storyboard: 'readStoryboard',
+    create_image: 'createImage',
+    create_video: 'createVideo',
+    create_storyboard: 'createStoryboard',
+    update_storyboard: 'updateStoryboard',
+    delete_image: 'deleteImage',
+    delete_storyboard: 'deleteStoryboard',
+    search_skills: 'searchSkills',
+    load_skill: 'loadSkill',
+    search_styles: 'searchStyles',
+    load_style: 'loadStyle',
+  }[tool];
+  return fallbackKey
+    ? translate(`conversation.toolSummary.${fallbackKey}`)
+    : label;
+}
+
+function normalizeAgentRunEvent(event, index = 0) {
+  if (!event || typeof event !== 'object') return null;
+  return {
+    id: String(event.id || `event-${index}`),
+    callId: String(
+      event.callId
+        || event.call_id
+        || event.toolCallId
+        || event.tool_call_id
+        || '',
+    ).trim(),
+    step: Number.isFinite(Number(event.step)) ? Number(event.step) : 0,
+    tool: String(event.tool || event.name || event.toolName || 'agent').trim(),
+    status: String(event.status || 'completed').trim(),
+    summary: String(event.summary || '').trim(),
+    message: String(event.message || '').trim(),
+    args: event.args || event.input || event.arguments || event.parameters,
+    detail: event.detail && typeof event.detail === 'object' ? event.detail : undefined,
+    result: event.result ?? event.output ?? event.content,
+    recordedAt: Number.isFinite(Number(event.recordedAt))
+      ? Number(event.recordedAt)
+      : Date.now(),
+  };
+}
+
+function getAgentStepIdentity(step) {
+  const callId = String(
+    step?.callId
+      || step?.call_id
+      || step?.toolCallId
+      || step?.tool_call_id
+      || '',
+  ).trim();
+  if (callId) return `call:${callId}`;
+  return `step:${Number(step?.step || 0)}:${String(step?.tool || 'agent').trim()}`;
+}
+
+function appendAgentRunEvent(events, event) {
+  const normalized = normalizeAgentRunEvent(event, events.length);
+  if (!normalized) return Array.isArray(events) ? events : [];
+  return [...(Array.isArray(events) ? events : []), normalized].slice(-160);
+}
+
+function projectAgentRunEvents(events) {
+  const latest = new Map();
+  (Array.isArray(events) ? events : []).forEach(event => {
+    if (!event || typeof event !== 'object') return;
+    const key = getAgentStepIdentity(event);
+    latest.set(key, { ...(latest.get(key) || {}), ...event });
+  });
+  return [...latest.values()].sort((left, right) => (
+    Number(left.recordedAt || left.step || 0) - Number(right.recordedAt || right.step || 0)
+      || Number(left.step || 0) - Number(right.step || 0)
+  ));
+}
+
+function settleAgentStepsForDisplay(steps, messageStatus) {
+  if (messageStatus === 'running') return Array.isArray(steps) ? steps : [];
+  const terminalStatus = messageStatus === 'failed'
+    ? 'failed'
+    : messageStatus === 'completed'
+      ? 'completed'
+      : 'cancelled';
+  return (Array.isArray(steps) ? steps : []).map(step => (
+    getAgentStepState(step?.status) === 'running'
+      ? { ...step, status: terminalStatus }
+      : step
+  ));
+}
+
+function mergeAgentStepLists(...lists) {
+  const merged = new Map();
+  lists.flatMap(list => (Array.isArray(list) ? list : [])).forEach(step => {
+    if (!step || typeof step !== 'object') return;
+    const key = getAgentStepIdentity(step);
+    merged.set(key, { ...(merged.get(key) || {}), ...step });
+  });
+  return [...merged.values()].sort((left, right) => (
+    Number(left.recordedAt || left.step || 0) - Number(right.recordedAt || right.step || 0)
+      || Number(left.step || 0) - Number(right.step || 0)
+  ));
+}
+
+function collapseCompletedAgentSteps(steps) {
+  const completedCounts = new Map();
+  (Array.isArray(steps) ? steps : []).forEach(step => {
+    if (getAgentStepState(step?.status) !== 'completed') return;
+  const tool = String(step?.tool || step?.name || step?.toolName || 'agent').trim();
+    completedCounts.set(tool, (completedCounts.get(tool) || 0) + 1);
+  });
+  const collapsed = [];
+  const emitted = new Set();
+  (Array.isArray(steps) ? steps : []).forEach(step => {
+  const tool = String(step?.tool || step?.name || step?.toolName || 'agent').trim();
+    const count = completedCounts.get(tool) || 0;
+    if (getAgentStepState(step?.status) !== 'completed' || count < 3) {
+      collapsed.push(step);
+      return;
+    }
+    if (emitted.has(tool)) return;
+    emitted.add(tool);
+    collapsed.push({ ...step, groupCount: count });
+  });
+  return collapsed;
+}
+
+function getAgentStepCount(step) {
+  const groupCount = Number(step?.groupCount || 0);
+  return Number.isFinite(groupCount) && groupCount > 1 ? groupCount : 1;
+}
+
+function isRenderableAgentToolStep(step) {
+  return Boolean(step && String(step.tool || 'agent').trim() !== 'agent');
 }
 
 function getAgentStepIcon(tool) {
@@ -901,11 +1315,13 @@ function getAgentStepIcon(tool) {
     case 'read_workspace':
       return <Frame size={13} />;
     case 'read_image':
+      return <Image size={13} />;
     case 'create_image':
       return <ImagePlus size={13} />;
     case 'read_storyboard':
-    case 'create_storyboard':
       return <ListTodo size={13} />;
+    case 'create_storyboard':
+      return <WandSparkles size={13} />;
     case 'create_video':
       return <Film size={13} />;
     case 'update_storyboard':
@@ -913,86 +1329,1109 @@ function getAgentStepIcon(tool) {
     case 'delete_image':
     case 'delete_storyboard':
       return <Trash2 size={13} />;
+    case 'search_skills':
+    case 'search_styles':
+      return <Search size={13} />;
+    case 'load_skill':
+    case 'load_style':
+      return <BookOpen size={13} />;
     default:
       return <Sparkles size={13} />;
   }
 }
 
-function AgentStepRow({ step, translate }) {
+function AgentStepRow({ step, translate, activeStepIdentity = '' }) {
   const state = getAgentStepState(step?.status);
-  const [userExpanded, setUserExpanded] = useState(false);
-  const summary = String(step?.summary || '').trim() || getToolLabel(step?.tool);
-  const detail = getAgentStepDetail(step);
-  const expandable = Boolean(detail && detail !== summary);
-  const expanded = userExpanded;
-
-  const content = (
-    <>
-      <span className="chat-message__step-icon" aria-hidden="true">
-        {getAgentStepIcon(step?.tool)}
-      </span>
-      <span className="chat-message__step-title">{getToolLabel(step?.tool)}</span>
-      <span className="chat-message__step-separator" aria-hidden="true" />
-      <span className="chat-message__step-summary">{summary}</span>
-      {state !== 'completed' && (
-        <span className="chat-message__step-status">{getAgentStepStatusLabel(step?.status, translate)}</span>
-      )}
-      {expandable && (
-        <ChevronDown
-          size={13}
-          className={`chat-message__step-chevron ${expanded ? 'is-expanded' : ''}`}
-          aria-hidden="true"
-        />
-      )}
-    </>
+  const toolLabel = getToolLabel(step?.tool);
+  const summary = getAgentStepSummary(step, translate);
+  const hasDistinctSummary = Boolean(summary && summary !== toolLabel);
+  const isReplayActive = Boolean(
+    activeStepIdentity
+      && activeStepIdentity === getAgentStepIdentity(step),
   );
+  const [isCompleting, setIsCompleting] = useState(false);
+  const previousStateRef = useRef(state);
+  useEffect(() => {
+    const previousState = previousStateRef.current;
+    previousStateRef.current = state;
+    if (state !== 'completed' || previousState !== 'running') return undefined;
+    setIsCompleting(true);
+    const timeoutId = window.setTimeout(() => setIsCompleting(false), 520);
+    return () => window.clearTimeout(timeoutId);
+  }, [state]);
+  const icon = state === 'failed'
+    ? <X size={13} />
+    : state === 'cancelled'
+      ? <Square size={12} />
+      : <span className="chat-message__step-tool-icon">{getAgentStepIcon(step?.tool)}</span>;
 
   return (
-    <div className="chat-message__step" data-state={state}>
-      {expandable ? (
-        <button
-          type="button"
-          className="chat-message__step-row"
-          aria-expanded={expanded}
-          aria-label={translate('conversation.expandStep', { title: getToolLabel(step?.tool) })}
-          onClick={() => setUserExpanded(current => !current)}
-        >
-          {content}
-        </button>
-      ) : (
-        <div className="chat-message__step-row">{content}</div>
-      )}
-      {expanded && expandable && (
-        <div className="chat-message__step-detail">
-          <span>{detail}</span>
-        </div>
-      )}
+    <div
+      className="chat-message__step"
+      data-chat-flow-kind="tool-call"
+      data-state={state}
+      data-completing={isCompleting || undefined}
+      data-replay-active-step={isReplayActive || undefined}
+      data-tool={String(step?.tool || 'agent')}
+      role="listitem"
+      aria-label={`${getToolLabel(step?.tool)}，${getAgentStepStatusLabel(step?.status, translate)}${summary ? `，${summary}` : ''}`}
+    >
+      <div
+        className="chat-message__step-row"
+        data-summary-only={hasDistinctSummary || undefined}
+        data-title-only={!hasDistinctSummary || undefined}
+        data-chat-anchor-key={`tool:${getAgentStepIdentity(step)}`}
+      >
+        <span className="chat-message__step-icon" aria-hidden="true">
+          {state === 'running'
+            ? <LoaderCircle size={14} className="chat-message__step-spinner" />
+            : icon}
+        </span>
+        {!hasDistinctSummary && (
+          <span className="chat-message__step-title">{toolLabel}</span>
+        )}
+        {hasDistinctSummary && (
+          <span className="chat-message__step-summary">{summary}</span>
+        )}
+        <span className="chat-message__step-status">{getAgentStepStatusLabel(step?.status, translate)}</span>
+      </div>
     </div>
   );
 }
 
-function AgentActivity({ steps, messageStatus, cancelled = false, translate }) {
-  if (!Array.isArray(steps) || steps.length === 0) return null;
-  const hasFailedStep = steps.some(step => getAgentStepState(step?.status) === 'failed');
-  const activityState = cancelled
-    ? 'cancelled'
-    : hasFailedStep
-    ? 'failed'
-    : messageStatus === 'running'
-      ? 'running'
-      : 'completed';
+function AgentActivity({
+  steps = [],
+  events = [],
+  messageStatus,
+  preserveSteps = false,
+  activeStepIdentity = '',
+  translate,
+}) {
+  // Stream events keep the row live; final steps carry the stable tool state.
+  const normalizedEvents = mergeAgentStepLists(events, steps);
+  const normalizedSteps = projectAgentRunEvents(normalizedEvents)
+    .filter(isRenderableAgentToolStep);
+  const settledSteps = preserveSteps
+    ? normalizedSteps
+    : settleAgentStepsForDisplay(normalizedSteps, messageStatus);
+  const displaySteps = preserveSteps
+    ? settledSteps
+    : collapseCompletedAgentSteps(settledSteps);
+  if (displaySteps.length === 0) return null;
+  const completedCount = displaySteps
+    .filter(step => getAgentStepState(step?.status) === 'completed')
+    .reduce((total, step) => total + getAgentStepCount(step), 0);
+  const statusText = translate('conversation.activityCompletedSummary', {
+    count: completedCount,
+  });
+  const isCompleted = messageStatus === 'completed' && !preserveSteps;
+  return (
+    <section
+      className="chat-message__activity"
+      data-chat-flow-kind="tool-call"
+      data-run-status={messageStatus}
+      data-state={messageStatus}
+    >
+      {isCompleted ? (
+        <div
+          className="chat-message__activity-status"
+          aria-live="polite"
+          role="status"
+        >
+          <Check size={13} aria-hidden="true" />
+          {statusText}
+        </div>
+      ) : (
+        <div
+          className="chat-message__step-list"
+          data-chat-flow-kind="tool-list"
+          role="list"
+          aria-label={translate('conversation.activity')}
+        >
+          {displaySteps.map(step => (
+            <AgentStepRow
+              key={getAgentStepIdentity(step)}
+              step={step}
+              activeStepIdentity={activeStepIdentity}
+              translate={translate}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AgentRunStatus({ summary }) {
+  const text = String(summary || '').trim();
+  if (!text) return null;
+  return (
+    <div className="chat-message__run-status" role="status" aria-live="polite">
+      <span className="chat-message__run-status-icon" aria-hidden="true">
+        <LoaderCircle size={13} className="chat-message__step-spinner" />
+      </span>
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function AgentOutcome({ message, translate }) {
+  const cancelled = message?.cancelled === true;
+  const hasTransientText = message?.textKind === 'agent_status';
+  const text = !hasTransientText && String(message?.text || '').trim()
+    || translate(cancelled ? 'conversation.cancelled' : 'conversation.stepStatus.failed');
+  return (
+    <div className="chat-message__outcome" data-state={cancelled ? 'cancelled' : 'failed'} role="status">
+      <span className="chat-message__outcome-icon" aria-hidden="true">
+        {cancelled ? <Square size={12} /> : <X size={13} />}
+      </span>
+      <div className="chat-message__outcome-copy">
+        <strong>
+          {translate(cancelled ? 'conversation.activityCancelled' : 'conversation.resultFailed')}
+        </strong>
+        <span>{text}</span>
+      </div>
+    </div>
+  );
+}
+
+function AgentRecovery({
+  translate,
+  state = 'interrupted',
+  detail = '',
+  canResume = false,
+  onRetry,
+  onDiscard,
+}) {
+  const isFailed = state === 'failed';
+  return (
+    <div className="chat-message__recovery" data-state={state} role="status">
+      <span className="chat-message__recovery-icon" aria-hidden="true">
+        {isFailed ? <X size={13} /> : <Square size={12} />}
+      </span>
+      <div className="chat-message__recovery-copy">
+        <strong>
+          {translate(isFailed ? 'conversation.resumeFromFailure' : 'conversation.activityInterrupted')}
+        </strong>
+        <span>{detail || translate(isFailed ? 'conversation.stepStatus.failed' : 'conversation.interruptedDetail')}</span>
+      </div>
+      <div className="chat-message__recovery-actions">
+        <button type="button" onClick={onRetry}>
+          <Play size={12} />
+          <span>{translate(`conversation.${canResume ? 'resumeRun' : 'retryRun'}`)}</span>
+        </button>
+        <button type="button" onClick={onDiscard}>
+          <Trash2 size={12} />
+          <span>{translate('conversation.discardRun')}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function formatReplayDuration(startedAt, finishedAt) {
+  if (!startedAt || !finishedAt) return '';
+  const durationMs = new Date(finishedAt).getTime() - new Date(startedAt).getTime();
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '';
+  if (durationMs < 1000) return `${durationMs}ms`;
+  return `${(durationMs / 1000).toFixed(durationMs >= 10000 ? 1 : 2)}s`;
+}
+
+function formatReplayStepDuration(value) {
+  const durationMs = Number(value);
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '';
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  return `${(durationMs / 1000).toFixed(durationMs >= 10000 ? 1 : 2)}s`;
+}
+
+function getReplaySteps(replay) {
+  if (Array.isArray(replay?.steps)) return replay.steps;
+  const events = Array.isArray(replay?.events) ? replay.events : [];
+  const artifacts = Array.isArray(replay?.artifacts) ? replay.artifacts : [];
+  const steps = new Map();
+  events.forEach(event => {
+    if (!Number.isInteger(event?.step)) return;
+    if (!steps.has(event.step)) steps.set(event.step, []);
+    steps.get(event.step).push(event);
+  });
+  return [...steps.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([stepNumber, stepEvents]) => {
+      const toolCall = stepEvents.find(event => event.type === 'tool_call');
+      const toolResult = stepEvents.find(event => event.type === 'tool_result');
+      const toolPayload = toolCall?.payload || {};
+      const resultPayload = toolResult?.payload || {};
+      return {
+        id: `${replay?.run?.id || 'replay'}:step:${stepNumber}`,
+        runId: replay?.run?.id || '',
+        step: stepNumber,
+        status: resultPayload.status || replay?.run?.status || 'completed',
+        tool: toolPayload.tool || null,
+        callId: toolPayload.callId || null,
+        summary: toolPayload.summary
+          || resultPayload.resultSummary?.message
+          || `Step ${stepNumber}`,
+        arguments: toolPayload.arguments || toolPayload.input || null,
+        result: resultPayload.resultSummary || null,
+        modelResponse: stepEvents.find(event => event.type === 'model_response')
+          ?.payload?.contentPreview || null,
+        durationMs: resultPayload.durationMs ?? null,
+        events: stepEvents,
+        artifacts: artifacts.filter(artifact => artifact.step === stepNumber),
+      };
+    });
+}
+
+function getPublicReplayTimeline(replay) {
+  return Array.isArray(replay?.timeline) ? replay.timeline : [];
+}
+
+function getPublicReplayFrames(replay) {
+  const timeline = getPublicReplayTimeline(replay);
+  if (timeline.length === 0) {
+    return Array.isArray(replay?.frames) ? replay.frames : [];
+  }
+  const stepsByNumber = new Map(
+    getReplaySteps(replay).map(step => [Number(step?.step), step]),
+  );
+  const visibleEventTypes = new Set([
+    'user_message',
+    'step_started',
+    'tool_call',
+    'tool_result',
+    'model_response',
+    'run_completed',
+    'run_failed',
+    'run_cancelled',
+  ]);
+  return timeline
+    .map((event, timelineIndex) => ({ event, timelineIndex }))
+    .filter(({ event }) => visibleEventTypes.has(event?.eventType))
+    .map(({ event, timelineIndex }, frameIndex) => {
+      const step = stepsByNumber.get(Number(event?.step));
+      const isToolCall = event.eventType === 'tool_call';
+      const isToolResult = event.eventType === 'tool_result';
+      const isToolEvent = isToolCall || isToolResult;
+      return {
+        frameIndex,
+        timelineIndex,
+        id: `${replay?.run?.id || 'replay'}:frame:${frameIndex}`,
+        kind: event.eventType === 'user_message'
+          ? 'goal'
+          : event.eventType === 'step_started'
+            ? 'thinking'
+          : isToolEvent
+            ? 'tool'
+            : event.eventType === 'model_response'
+              ? 'answer'
+              : 'complete',
+        eventType: event.eventType,
+        ...(event.tool ? { tool: event.tool } : {}),
+        ...(Number.isInteger(Number(event.step)) ? { step: Number(event.step) } : {}),
+        offsetMs: event.offsetMs,
+        title: event.eventType === 'step_started'
+          ? event.text || event.title
+          : event.title,
+        text: isToolResult ? step?.summary || event.text : event.text,
+        status: event.status,
+        durationMs: event.durationMs,
+      };
+    });
+}
+
+function getPublicReplayIndexFromHash(hash, length) {
+  const match = String(hash || '').match(/(?:^|#)step=(\d+)/);
+  if (!match) return 0;
+  return Math.max(0, Math.min(Number(match[1]) - 1, Math.max(length - 1, 0)));
+}
+
+function validatePublicReplayTimeline(replay) {
+  const timeline = getPublicReplayTimeline(replay);
+  const frames = getPublicReplayFrames(replay);
+  const workspaceCollections = [
+    'images',
+    'videos',
+    'storyboardShots',
+    'referenceAssets',
+    'files',
+    'agentFileIds',
+    'selectedImageIds',
+  ];
+  if (!workspaceCollections.every(key => Array.isArray(replay?.workspace?.[key]))) {
+    throw new Error('公开任务记录缺少初始工作区快照');
+  }
+  const stepsByNumber = new Map(
+    getReplaySteps(replay).map(step => [Number(step?.step), step]),
+  );
+  for (const step of stepsByNumber.values()) {
+    if (
+      !workspaceCollections.every(key => Array.isArray(step?.workspaceBefore?.[key]))
+      || !workspaceCollections.every(key => Array.isArray(step?.workspaceAfter?.[key]))
+    ) {
+      throw new Error(`公开任务记录第 ${step?.step || '?'} 步缺少工作区快照`);
+    }
+  }
+  const calledSteps = new Set();
+  const completedSteps = new Set();
+  const eventTypes = new Set([
+    'user_message',
+    'step_started',
+    'tool_call',
+    'tool_result',
+    'model_response',
+    'run_completed',
+    'run_failed',
+    'run_cancelled',
+  ]);
+  let previousOffset = -1;
+
+  timeline.forEach((event, index) => {
+    if (!eventTypes.has(event?.eventType)) {
+      throw new Error(`公开任务记录第 ${index + 1} 个事件类型无效`);
+    }
+    const offsetMs = Number(event.offsetMs);
+    if (!Number.isFinite(offsetMs) || offsetMs < previousOffset) {
+      throw new Error(`公开任务记录第 ${index + 1} 个事件时间无效`);
+    }
+    previousOffset = offsetMs;
+
+    if (!['tool_call', 'tool_result'].includes(event.eventType)) return;
+    const stepNumber = Number(event.step);
+    if (!Number.isInteger(stepNumber) || !stepsByNumber.has(stepNumber)) {
+      throw new Error(`公开任务记录的工具事件缺少第 ${event.step || '?'} 步数据`);
+    }
+    if (event.eventType === 'tool_call') {
+      if (calledSteps.has(stepNumber)) {
+        throw new Error(`公开任务记录第 ${stepNumber} 步包含重复的工具调用`);
+      }
+      calledSteps.add(stepNumber);
+      return;
+    }
+    if (!calledSteps.has(stepNumber)) {
+      throw new Error(`公开任务记录第 ${stepNumber} 步的结果没有对应调用`);
+    }
+    if (!['completed', 'failed', 'unknown'].includes(event.status)) {
+      throw new Error(`公开任务记录第 ${stepNumber} 步的结果状态无效`);
+    }
+    if (completedSteps.has(stepNumber)) {
+      throw new Error(`公开任务记录第 ${stepNumber} 步包含重复结果`);
+    }
+    completedSteps.add(stepNumber);
+  });
+
+  let previousTimelineIndex = -1;
+  frames.forEach((frame, index) => {
+    const frameTimelineIndex = Number(frame?.timelineIndex);
+    if (
+      !Number.isInteger(frameTimelineIndex)
+      || frameTimelineIndex < 0
+      || frameTimelineIndex >= timeline.length
+      || frameTimelineIndex < previousTimelineIndex
+    ) {
+      throw new Error(`公开任务记录第 ${index + 1} 个回放步骤位置无效`);
+    }
+    if (
+      frame?.eventType !== timeline[frameTimelineIndex]?.eventType
+      || ![
+        'user_message',
+        'step_started',
+        'tool_call',
+        'tool_result',
+        'model_response',
+        'run_completed',
+        'run_failed',
+        'run_cancelled',
+      ].includes(frame?.eventType)
+    ) {
+      throw new Error(`公开任务记录第 ${index + 1} 个回放步骤类型无效`);
+    }
+    previousTimelineIndex = frameTimelineIndex;
+  });
+
+  return timeline;
+}
+
+function getPublicReplayStep(replay, event) {
+  const stepNumber = Number(event?.step);
+  if (!Number.isInteger(stepNumber)) return null;
+  return getReplaySteps(replay).find(step => Number(step?.step) === stepNumber) || null;
+}
+
+function getPublicReplayWorkspaceSnapshot(replay, index) {
+  const timeline = getPublicReplayTimeline(replay);
+  if (timeline.length === 0) return replay?.workspace || null;
+  const frames = getPublicReplayFrames(replay);
+  const frameCursor = Math.max(0, Math.min(
+    Number(index) || 0,
+    Math.max(frames.length - 1, 0),
+  ));
+  const cursor = Math.max(
+    0,
+    Math.min(Number(frames[frameCursor]?.timelineIndex) || 0, timeline.length - 1),
+  );
+  const visibleEvents = timeline.slice(0, cursor + 1);
+  const activeEvent = timeline[cursor];
+  const activeStep = getPublicReplayStep(replay, activeEvent);
+
+  if (['step_started', 'tool_call'].includes(activeEvent?.eventType)) {
+    return activeStep?.workspaceBefore || replay?.workspace || null;
+  }
+  if (activeEvent?.eventType === 'tool_result') {
+    return activeStep?.workspaceAfter || null;
+  }
+
+  const lastResultEvent = [...visibleEvents].reverse().find(event => event.eventType === 'tool_result');
+  if (lastResultEvent) {
+    const lastResultStep = getPublicReplayStep(replay, lastResultEvent);
+    return lastResultStep?.workspaceAfter || null;
+  }
+
+  const lastCallEvent = [...visibleEvents].reverse().find(event => event.eventType === 'tool_call');
+  if (lastCallEvent) {
+    const lastCallStep = getPublicReplayStep(replay, lastCallEvent);
+    return lastCallStep?.workspaceBefore || null;
+  }
+
+  return replay?.workspace || null;
+}
+
+function getPublicReplayMessages(replay, index) {
+  const timeline = getPublicReplayTimeline(replay);
+  if (timeline.length === 0) {
+    const prompt = String(replay?.run?.prompt || '').trim();
+    return prompt
+      ? [{
+          id: `${replay.run.id}:public-prompt`,
+          role: 'user',
+          text: prompt,
+          status: 'completed',
+        }]
+      : [];
+  }
+  const steps = getReplaySteps(replay);
+  const frames = getPublicReplayFrames(replay);
+  const frameCursor = Math.max(0, Math.min(
+    Number(index) || 0,
+    Math.max(frames.length - 1, 0),
+  ));
+  const cursor = Math.max(
+    0,
+    Math.min(Number(frames[frameCursor]?.timelineIndex) || 0, timeline.length - 1),
+  );
+  const visibleEvents = timeline.slice(0, cursor + 1);
+  const activeEvent = timeline[cursor];
+  const terminalEvent = [...visibleEvents].reverse().find(event => (
+    ['run_completed', 'run_failed', 'run_cancelled'].includes(event.eventType)
+  )) || null;
+  const frameIndexByTimelineIndex = new Map(
+    frames.map((frame, frameIndex) => [
+      Number(frame?.timelineIndex),
+      Number.isInteger(Number(frame?.frameIndex)) ? Number(frame.frameIndex) : frameIndex,
+    ]),
+  );
+  const messages = [];
+  const userEvents = visibleEvents
+    .map((event, timelineIndex) => ({ event, timelineIndex }))
+    .filter(({ event }) => event.eventType === 'user_message');
+  userEvents.forEach(({ event, timelineIndex }, eventIndex) => {
+    const text = String(
+      event.text || (eventIndex === 0 ? replay?.run?.prompt : '') || '',
+    ).trim();
+    if (!text) return;
+    messages.push({
+      id: event.id || `${replay.run.id}:public-prompt:${eventIndex}`,
+      role: 'user',
+      text,
+      status: 'completed',
+          replayFrameIndex: frameIndexByTimelineIndex.get(timelineIndex),
+    });
+  });
+  if (userEvents.length === 0 && !timeline.some(event => event.eventType === 'user_message')) {
+    const prompt = String(replay?.run?.prompt || '').trim();
+    if (prompt) {
+      messages.push({
+        id: `${replay.run.id}:public-prompt`,
+        role: 'user',
+        text: prompt,
+        status: 'completed',
+      });
+    }
+  }
+
+  const visibleCalls = visibleEvents
+    .map((event, eventIndex) => ({ event, eventIndex }))
+    .filter(({ event }) => event.eventType === 'tool_call');
+  const replayedSteps = visibleCalls.map(({ event, eventIndex }) => {
+    const step = steps.find(candidate => Number(candidate?.step) === Number(event.step));
+    if (!step) return null;
+    const resultEventIndex = timeline.findIndex((candidate, candidateIndex) => (
+      candidateIndex > eventIndex
+      && candidate.eventType === 'tool_result'
+      && Number(candidate.step) === Number(event.step)
+    ));
+    const resultReached = resultEventIndex >= 0 && resultEventIndex <= cursor;
+    const resultEvent = resultReached ? timeline[resultEventIndex] : null;
+    return {
+      ...step,
+      status: resultReached
+        ? (['completed', 'failed', 'unknown'].includes(resultEvent?.status)
+          ? resultEvent.status
+          : 'unknown')
+        : terminalEvent?.eventType === 'run_cancelled'
+          ? 'cancelled'
+          : terminalEvent
+            ? 'unknown'
+            : 'running',
+      result: resultReached ? step.result : null,
+      recordedAt: Number.isFinite(Number(event.offsetMs)) ? Number(event.offsetMs) : eventIndex,
+      replayFrameIndex: frameCursor,
+    };
+  });
+  const activeStep = getPublicReplayStep(replay, activeEvent);
+  const activeStepIdentity = ['tool_call', 'tool_result'].includes(activeEvent?.eventType)
+    ? getAgentStepIdentity(activeStep)
+    : '';
+  let finalEvent = null;
+  for (let eventIndex = visibleEvents.length - 1; eventIndex >= 0; eventIndex -= 1) {
+    const event = visibleEvents[eventIndex];
+    if (
+      ['model_response', 'run_completed', 'run_failed', 'run_cancelled'].includes(event.eventType)
+      && String(event.text || '').trim()
+    ) {
+      finalEvent = event;
+      break;
+    }
+  }
+  const assistantText = String(finalEvent?.text || '');
+  const replayStatus = activeEvent?.eventType === 'step_started'
+    ? String(activeEvent.text || activeEvent.title || '')
+    : '';
+  const hasAssistantContent = replayedSteps.length > 0
+    || replayStatus
+    || assistantText
+    || terminalEvent;
+
+  if (hasAssistantContent) {
+    messages.push({
+      id: `${replay.run.id}:public-tools`,
+      role: 'assistant',
+      status: terminalEvent?.eventType === 'run_failed'
+        ? 'failed'
+        : terminalEvent?.eventType === 'run_cancelled'
+          ? 'cancelled'
+          : terminalEvent?.eventType === 'run_completed'
+            ? 'completed'
+            : activeEvent?.eventType === 'model_response'
+              ? 'completed'
+              : 'running',
+      runId: replay.run.id,
+      publicReplayTool: true,
+      publicReplayStatus: replayStatus,
+      publicReplayActiveStepIdentity: activeStepIdentity,
+      replayFrameIndex: frameCursor,
+      runPhase: replayStatus ? 'thinking' : undefined,
+      runStatusText: replayStatus,
+      publicReplayActiveMessage: ['model_response', 'run_completed', 'run_failed', 'run_cancelled']
+        .includes(activeEvent?.eventType),
+      steps: replayedSteps,
+      runEvents: [],
+      text: assistantText,
+      textKind: assistantText ? 'assistant_text' : 'agent_status',
+      cancelled: terminalEvent?.eventType === 'run_cancelled',
+    });
+  }
+
+  return messages;
+}
+
+function formatReplayElapsed(value) {
+  const offsetMs = Number(value);
+  if (!Number.isFinite(offsetMs) || offsetMs < 0) return '0:00';
+  const totalSeconds = Math.floor(offsetMs / 1000);
+  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`;
+}
+
+function hasRecordedVideoOutput(steps) {
+  return steps.some(step => {
+    const beforeVideos = Array.isArray(step.workspaceBefore?.videos)
+      ? step.workspaceBefore.videos
+      : [];
+    const beforeIds = new Set(beforeVideos.map(video => String(
+      video?.id || video?.url || video?.name || '',
+    )));
+    const afterVideos = Array.isArray(step.workspaceAfter?.videos)
+      ? step.workspaceAfter.videos
+      : [];
+    return afterVideos.some(video => (
+      video?.url
+      && !beforeIds.has(String(video?.id || video?.url || video?.name || ''))
+    ));
+  });
+}
+
+function getReplayStepTitle(step, translate) {
+  if (step?.tool) return getToolLabel(step.tool) || step.tool;
+  if (step?.modelResponse) return translate('conversation.replay.events.modelResponse');
+  return translate('conversation.replay.events.stepStarted');
+}
+
+function getReplayStepSummary(step, translate) {
+  return String(
+    step?.summary
+      || step?.modelResponse
+      || translate('conversation.replay.events.stepStarted'),
+  ).trim();
+}
+
+function getReplayWorkspacePanelSelector(tool) {
+  if ([
+    'create_storyboard',
+    'update_storyboard',
+    'delete_storyboard',
+    'read_storyboard',
+    'search_styles',
+    'load_style',
+  ].includes(tool)) return '.workspace-panel--storyboard';
+  if (['create_image', 'delete_image', 'read_image'].includes(tool)) {
+    return '.workspace-panel--images';
+  }
+  if (tool === 'create_video') return '.workspace-panel--videos';
+  if (['read_file', 'write_file'].includes(tool)) return '.workspace-panel--chat';
+  return '';
+}
+
+function AgentReplayPanel({
+  replay,
+  index,
+  playing,
+  speed,
+  loading,
+  error,
+  onClose,
+  onTogglePlaying,
+  onStep,
+  onSelectStep,
+  onSpeedChange,
+  canManageShowcase,
+  workspaceSnapshotAvailable,
+  translate,
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [showcaseState, setShowcaseState] = useState({
+    runId: '',
+    published: false,
+    loading: false,
+    updating: false,
+    error: '',
+  });
+  const steps = getReplaySteps(replay);
+  const activeStep = steps[index] || null;
+  const status = replay?.run?.status || 'running';
+  const statusLabel = translate(`conversation.stepStatus.${status}`, {
+    defaultValue: status,
+  });
+  const run = replay?.run || {};
+  const duration = formatReplayDuration(run.startedAt, run.finishedAt);
+  const activeItemRef = useRef(null);
+  const hasVideoOutput = hasRecordedVideoOutput(steps);
+  const showcaseStatusError = translate('conversation.replay.showcaseStatusError');
+  const showcaseUpdateError = translate('conversation.replay.showcaseUpdateError');
+  const canPublishVideo = canManageShowcase
+    && run.id
+    && status === 'completed'
+    && hasVideoOutput;
+
+  useEffect(() => {
+    if (!canPublishVideo) {
+      setShowcaseState({
+        runId: run.id || '',
+        published: false,
+        loading: false,
+        updating: false,
+        error: '',
+      });
+      return undefined;
+    }
+
+    let active = true;
+    setShowcaseState({
+      runId: run.id,
+      published: false,
+      loading: true,
+      updating: false,
+      error: '',
+    });
+    api.getAgentRunShowcaseStatus(run.id)
+      .then(payload => {
+        if (active) {
+          setShowcaseState({
+            runId: run.id,
+            published: Boolean(payload?.published),
+            loading: false,
+            updating: false,
+            error: '',
+          });
+        }
+      })
+      .catch(error => {
+        if (active) {
+          setShowcaseState({
+            runId: run.id,
+            published: false,
+            loading: false,
+            updating: false,
+            error: error?.message || showcaseStatusError,
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [canPublishVideo, run.id, showcaseStatusError]);
+
+  const toggleShowcase = async () => {
+    if (
+      !canPublishVideo
+      || showcaseState.runId !== run.id
+      || showcaseState.loading
+      || showcaseState.updating
+    ) return;
+
+    setShowcaseState(current => ({ ...current, updating: true, error: '' }));
+    try {
+      const payload = await api.setAgentRunShowcase(run.id, !showcaseState.published);
+      setShowcaseState({
+        runId: run.id,
+        published: Boolean(payload?.published),
+        loading: false,
+        updating: false,
+        error: '',
+      });
+    } catch (error) {
+      setShowcaseState(current => ({
+        ...current,
+        updating: false,
+        error: error?.message || showcaseUpdateError,
+      }));
+    }
+  };
+
+  useEffect(() => {
+    activeItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [index]);
 
   return (
-    <section className="chat-message__activity" data-state={activityState} aria-live={activityState === 'running' ? 'polite' : undefined}>
-      <div className="chat-message__step-list">
-        {steps.map(step => (
-          <AgentStepRow
-            key={`${step?.step || 0}-${step?.tool || 'agent'}`}
-            step={step}
-            translate={translate}
-          />
-        ))}
-      </div>
+    <div className="agent-replay">
+      <aside
+        className={`agent-replay__panel ${expanded ? 'is-expanded' : ''}`}
+        role="region"
+        aria-label={translate('conversation.replay.title')}
+      >
+        <header className="agent-replay__header">
+          <div className="agent-replay__heading">
+            <span className="agent-replay__eyebrow"><Clock3 size={13} /> {translate('conversation.replay.eyebrow')}</span>
+            <strong>{translate('conversation.replay.title')}</strong>
+            <span>{run.prompt || run.id || ''}</span>
+          </div>
+          <div className="agent-replay__header-actions">
+            <button
+              type="button"
+              className="agent-replay__close"
+              title={translate(expanded ? 'conversation.replay.minimize' : 'conversation.replay.expand')}
+              aria-label={translate(expanded ? 'conversation.replay.minimize' : 'conversation.replay.expand')}
+              aria-pressed={expanded}
+              onClick={() => setExpanded(current => !current)}
+            >
+              {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+            <button
+              type="button"
+              className="agent-replay__close"
+              title={translate('conversation.replay.close')}
+              aria-label={translate('conversation.replay.close')}
+              onClick={onClose}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </header>
+
+        {canPublishVideo && (
+          <div className="agent-replay__showcase-bar">
+            <div className="agent-replay__showcase-copy">
+              <strong>
+                {showcaseState.published
+                  ? translate('conversation.replay.showcasePublished')
+                  : translate('conversation.replay.showcaseReady')}
+              </strong>
+              {showcaseState.error && (
+                <span role="alert">{showcaseState.error}</span>
+              )}
+            </div>
+            <div className="agent-replay__showcase-actions">
+              {showcaseState.published && (
+                <Link
+                  className="agent-replay__showcase-link"
+                  to={`/showcase/video/${encodeURIComponent(run.id)}?replay=1#step=1`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {translate('conversation.replay.openShowcase')}
+                </Link>
+              )}
+              <button
+                type="button"
+                className={`agent-replay__showcase-button ${showcaseState.published ? 'is-published' : ''}`}
+                onClick={toggleShowcase}
+                disabled={showcaseState.loading || showcaseState.updating || showcaseState.runId !== run.id}
+                aria-pressed={showcaseState.published}
+              >
+                {showcaseState.published ? <EyeOff size={14} /> : <Eye size={14} />}
+                {showcaseState.loading
+                  ? translate('conversation.replay.showcaseChecking')
+                  : showcaseState.updating
+                    ? translate('conversation.replay.showcaseSaving')
+                    : showcaseState.published
+                      ? translate('conversation.replay.unpublishFromHome')
+                      : translate('conversation.replay.publishToHome')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="agent-replay__body">
+          {loading ? (
+            <div className="agent-replay__empty">
+              <LoaderCircle size={19} className="chat-message__step-spinner" />
+              <span>{translate('conversation.replay.loading')}</span>
+            </div>
+          ) : error ? (
+            <div className="agent-replay__empty agent-replay__empty--error">
+              <X size={18} />
+              <span>{error}</span>
+            </div>
+          ) : steps.length === 0 ? (
+            <div className="agent-replay__empty">
+              <Clock3 size={18} />
+              <span>{translate('conversation.replay.empty')}</span>
+            </div>
+          ) : (
+            <>
+              {!workspaceSnapshotAvailable && (
+                <div className="agent-replay__empty">
+                  <Clock3 size={18} />
+                  <span>{translate('conversation.replay.workspaceSnapshotUnavailable')}</span>
+                </div>
+              )}
+              <div className="agent-replay__stage">
+                <div className="agent-replay__stage-topline">
+                  <span className={`agent-replay__status agent-replay__status--${status}`}>
+                    {status === 'completed'
+                      ? <CheckCircle2 size={13} />
+                      : ['failed', 'cancelled'].includes(status)
+                        ? <X size={13} />
+                        : <Clock3 size={13} />}
+                    {statusLabel}
+                  </span>
+                  <span>{translate('conversation.replay.step', { current: index + 1, total: steps.length })}</span>
+                </div>
+                <div className="agent-replay__stage-event">
+                  <span className="agent-replay__stage-icon">
+                    {activeStep?.tool
+                      ? getAgentStepIcon(activeStep.tool)
+                      : <Sparkles size={15} />}
+                  </span>
+                  <div>
+                    <strong>{getReplayStepTitle(activeStep, translate)}</strong>
+                    <p>{getReplayStepSummary(activeStep, translate)}</p>
+                  </div>
+                </div>
+                <div className="agent-replay__scrubber">
+                  <input
+                    type="range"
+                    min="0"
+                    max={Math.max(steps.length - 1, 0)}
+                    step="1"
+                    value={Math.min(index, Math.max(steps.length - 1, 0))}
+                    onChange={event => onSelectStep(Number(event.target.value))}
+                    aria-label={translate('conversation.replay.timeline')}
+                  />
+                  <div className="agent-replay__scrubber-labels">
+                    <span>{translate('conversation.replay.step', { current: index + 1, total: steps.length })}</span>
+                    {duration && <span>{duration}</span>}
+                  </div>
+                </div>
+                <div className="agent-replay__controls">
+                  <button
+                    type="button"
+                    title={translate('conversation.replay.previous')}
+                    aria-label={translate('conversation.replay.previous')}
+                    onClick={() => onStep(-1)}
+                    disabled={index <= 0}
+                  >
+                    <SkipBack size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="agent-replay__play"
+                    title={translate(playing ? 'conversation.replay.pause' : 'conversation.replay.play')}
+                    aria-label={translate(playing ? 'conversation.replay.pause' : 'conversation.replay.play')}
+                    onClick={onTogglePlaying}
+                  >
+                    {playing ? <Pause size={15} /> : <Play size={15} fill="currentColor" />}
+                  </button>
+                  <button
+                    type="button"
+                    title={translate('conversation.replay.next')}
+                    aria-label={translate('conversation.replay.next')}
+                    onClick={() => onStep(1)}
+                    disabled={index >= steps.length - 1}
+                  >
+                    <SkipForward size={15} />
+                  </button>
+                  <div className="agent-replay__speeds" aria-label={translate('conversation.replay.speed')}>
+                    {[0.5, 1, 2, 4].map(value => (
+                      <button
+                        type="button"
+                        className={speed === value ? 'is-active' : ''}
+                        key={value}
+                        aria-pressed={speed === value}
+                        onClick={() => onSpeedChange(value)}
+                      >
+                        {value}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="agent-replay__timeline" role="list" aria-label={translate('conversation.replay.timeline')}>
+                {steps.map((step, stepIndex) => (
+                  <button
+                    type="button"
+                    role="listitem"
+                    className={`agent-replay__event ${stepIndex === index ? 'is-active' : ''} ${stepIndex < index ? 'is-past' : ''}`}
+                    key={step.id || `${step.runId}-${step.step}`}
+                    onClick={() => onSelectStep(stepIndex)}
+                    ref={stepIndex === index ? activeItemRef : null}
+                  >
+                    <span className="agent-replay__event-index">{String(stepIndex + 1).padStart(2, '0')}</span>
+                    <span className="agent-replay__event-copy">
+                      <strong>{getReplayStepTitle(step, translate)}</strong>
+                      <span>{getReplayStepSummary(step, translate)}</span>
+                    </span>
+                    <span className="agent-replay__event-status">{formatReplayStepDuration(step.durationMs)}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function SharedReplayBar({
+  run,
+  frames,
+  index,
+  playing,
+  speed,
+  loading,
+  error,
+  onSelectStep,
+  onStep,
+  onTogglePlaying,
+  onSpeedChange,
+}) {
+  const frameCount = frames.length;
+  const activeFrame = frames[index] || null;
+  const totalElapsed = frameCount
+    ? formatReplayElapsed(frames[frameCount - 1]?.offsetMs)
+    : '0:00';
+  const currentElapsed = formatReplayElapsed(activeFrame?.offsetMs);
+
+  return (
+    <section className="workspace-share-replay" aria-label="公开任务回放">
+      {loading ? (
+        <div className="workspace-share-replay__message" role="status">
+          <LoaderCircle size={15} className="chat-message__step-spinner" />
+          <span>正在读取任务记录</span>
+        </div>
+      ) : error ? (
+        <div className="workspace-share-replay__message is-error" role="alert">
+          <X size={15} />
+          <span>{error}</span>
+        </div>
+      ) : frameCount === 0 ? (
+        <div className="workspace-share-replay__message" role="status">
+          <Clock3 size={15} />
+          <span>这条任务没有可回放的过程记录</span>
+        </div>
+      ) : (
+        <>
+          <div className="workspace-share-replay__identity">
+            <span>任务回放</span>
+            <strong>{run?.title || '分享的任务'}</strong>
+          </div>
+          <div className="workspace-share-replay__transport">
+            <button
+              type="button"
+              onClick={() => onStep(-1)}
+              disabled={index <= 0}
+              aria-label="上一步"
+            >
+              <SkipBack size={16} />
+            </button>
+            <button
+              type="button"
+              className="is-primary"
+              onClick={onTogglePlaying}
+              aria-label={playing ? '暂停回放' : '播放回放'}
+            >
+              {playing ? <Pause size={16} /> : <Play size={16} fill="currentColor" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => onStep(1)}
+              disabled={index >= frameCount - 1}
+              aria-label="下一步"
+            >
+              <SkipForward size={16} />
+            </button>
+            <div className="agent-replay__speeds" aria-label="回放速度">
+              {[0.5, 1, 2, 4].map(value => (
+                <button
+                  key={value}
+                  type="button"
+                  className={speed === value ? 'is-active' : ''}
+                  onClick={() => onSpeedChange(value)}
+                  aria-pressed={speed === value}
+                >
+                  {value}x
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="workspace-share-replay__seek">
+            <input
+              type="range"
+              min="0"
+              max={frameCount - 1}
+              step="1"
+              value={Math.min(index, frameCount - 1)}
+              onChange={event => onSelectStep(Number(event.target.value))}
+              aria-label="任务回放进度"
+            />
+            <div className="workspace-share-replay__labels">
+              <span>{activeFrame?.title || activeFrame?.text || '任务过程'}</span>
+              <span>{index + 1} / {frameCount} · {currentElapsed} / {totalElapsed}</span>
+            </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -1015,13 +2454,16 @@ function SketchIcon({ name, size = 20 }) {
   );
 }
 
-export default function Workspace() {
+export default function Workspace({ chatOnly = false, sharedReplayToken = '' }) {
+  const isPublicShareReplay = Boolean(String(sharedReplayToken || '').trim());
   const { i18n: currentI18n } = useTranslation();
   const w = (key, options) => currentI18n.t(`workspace.${key}`, options);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedConversationId = searchParams.get('conversation') || '';
   const requestedSkill = searchParams.get('skill') || '';
+  const requestedReplayRunId = searchParams.get('replayRun') || '';
+  const requestedReplayStep = Number(searchParams.get('replayStep'));
   const {
     currentUser,
     authReady,
@@ -1041,23 +2483,34 @@ export default function Workspace() {
     () => readWorkspaceStateCache(getCachedUserId()).hiddenImageIds,
   );
   const [uploadedVideos, setUploadedVideos] = useState(() => readLegacyConversationWorkspace().videos);
+  const [uploadedFiles, setUploadedFiles] = useState(() => readLegacyConversationWorkspace().files);
+  const [agentFileIds, setAgentFileIds] = useState(() => readLegacyConversationWorkspace().agentFileIds);
   const [storyboardShots, setStoryboardShots] = useState(() => readLegacyConversationWorkspace().shots);
   const [referenceAssets, setReferenceAssets] = useState(() => mergeReferenceAssets(readLegacyConversationWorkspace().referenceAssets));
   const [agentOutputs, setAgentOutputs] = useState(() => readLegacyConversationWorkspace().agentOutputs);
   const [selectedImages, setSelectedImages] = useState([]);
   const [locatedImageId, setLocatedImageId] = useState(null);
-  const [videoCapabilities, setVideoCapabilities] = useState(null);
+  // Show the known static model contract immediately. Live provider capability
+  // data enriches it after the page has rendered.
+  const [videoCapabilities, setVideoCapabilities] = useState(
+    () => createUnknownVideoCapabilities('capability_loading'),
+  );
+  const [videoCapabilitiesError, setVideoCapabilitiesError] = useState(false);
   const [imageVisibleCount, setImageVisibleCount] = useState(IMAGE_PAGE_SIZE);
   const [selectedVideo, setSelectedVideo] = useState(null);
+  const [videoPosters, setVideoPosters] = useState({});
   const [editorSelection, setEditorSelection] = useState(null);
   const [editorDeskMode, setEditorDeskMode] = useState('editor');
   const [editorTool, setEditorTool] = useState(null);
   const [editorSelectionRect, setEditorSelectionRect] = useState(null);
   const [pendingImageEditRequest, setPendingImageEditRequest] = useState(null);
+  const [editorGenerationKind, setEditorGenerationKind] = useState(null);
   const [isEditorBusy, setIsEditorBusy] = useState(false);
   const [activeShotId, setActiveShotId] = useState(null);
   const [prompt, setPromptState] = useState('');
   const [hasPrompt, setHasPrompt] = useState(false);
+  const [generationPermission, setGenerationPermission] = useState(false);
+  const [bashPermission, setBashPermission] = useState(false);
   const [editorPrompt, setEditorPromptState] = useState('');
   const [isEditorPromptOpen, setIsEditorPromptOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState(DEFAULT_VIDEO_MODEL);
@@ -1065,10 +2518,62 @@ export default function Workspace() {
   const [selectedVideoResolution, setSelectedVideoResolution] = useState('720p');
   const [selectedVideoDuration, setSelectedVideoDuration] = useState(5);
   const [messages, setMessages] = useState([]);
+  const [replayOpen, setReplayOpen] = useState(isPublicShareReplay);
+  const [replayLoading, setReplayLoading] = useState(isPublicShareReplay);
+  const [replayError, setReplayError] = useState('');
+  const [replayRun, setReplayRun] = useState(null);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState(1);
+  const publicReplayFrames = useMemo(
+    () => (isPublicShareReplay ? getPublicReplayFrames(replayRun) : []),
+    [isPublicShareReplay, replayRun],
+  );
+  const replayStep = useMemo(
+    () => (isPublicShareReplay
+      ? getPublicReplayStep(replayRun, publicReplayFrames[replayIndex])
+      : getReplaySteps(replayRun)[replayIndex] || null),
+    [isPublicShareReplay, publicReplayFrames, replayRun, replayIndex],
+  );
+  const publicReplayMessages = useMemo(() => {
+    if (!isPublicShareReplay || !replayRun?.run) return [];
+    return getPublicReplayMessages(replayRun, replayIndex);
+  }, [isPublicShareReplay, replayIndex, replayRun]);
+  const replayWorkspaceSnapshot = replayOpen
+    ? isPublicShareReplay
+      ? getPublicReplayWorkspaceSnapshot(replayRun, replayIndex)
+      : replayStep?.workspaceAfter || replayStep?.workspaceBefore || null
+    : null;
+  const displayedStoryboardShots = replayOpen
+    ? replayWorkspaceSnapshot?.storyboardShots || []
+    : storyboardShots;
+  const displayedReferenceAssets = replayOpen
+    ? replayWorkspaceSnapshot?.referenceAssets || []
+    : referenceAssets;
+  const displayedImageAssets = replayOpen
+    ? (replayWorkspaceSnapshot?.images || []).map(image => ({
+        ...image,
+        src: image.url || '',
+        imageUrl: image.url || '',
+      }))
+    : null;
+  const displayedVideoAssets = replayOpen
+    ? (replayWorkspaceSnapshot?.videos || []).map(video => ({
+        ...video,
+        src: video.url || '',
+      }))
+    : null;
+  const displayedAgentFiles = replayOpen
+    ? (replayWorkspaceSnapshot?.files || [])
+      .filter(file => (replayWorkspaceSnapshot?.agentFileIds || []).includes(file.id))
+      .map(file => ({ ...file, src: file.url || '' }))
+    : null;
   const [notice, setNotice] = useState('');
+  const [generationError, setGenerationError] = useState(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [showShotForm, setShowShotForm] = useState(false);
   const [shotDraft, setShotDraft] = useState({ title: '', prompt: '' });
   const [conversations, setConversations] = useState([]);
@@ -1078,8 +2583,10 @@ export default function Workspace() {
   const [conversationTitleDraft, setConversationTitleDraft] = useState('');
   const [conversationSyncState, setConversationSyncState] = useState('idle');
   const [conversationSyncError, setConversationSyncError] = useState('');
+  const [showChatJumpToLatest, setShowChatJumpToLatest] = useState(false);
   const [generatingShotIds, setGeneratingShotIds] = useState([]);
   const [generatingReferenceAssetIds, setGeneratingReferenceAssetIds] = useState([]);
+  const [continuityPreparingShotId, setContinuityPreparingShotId] = useState(null);
   const [pendingGenerationShotId, setPendingGenerationShotId] = useState(null);
   const [pendingReferenceAssetId, setPendingReferenceAssetId] = useState(null);
   const [openHeaderMenu, setOpenHeaderMenu] = useState(null);
@@ -1089,20 +2596,22 @@ export default function Workspace() {
   );
   const imageInputRef = useRef(null);
   const videoInputRef = useRef(null);
+  const agentFileInputRef = useRef(null);
   const editorPreviewRef = useRef(null);
   const editorImageRef = useRef(null);
   const editorVideoRef = useRef(null);
   const editorSelectionStartRef = useRef(null);
   const chatScrollRef = useRef(null);
+  const chatShouldFollowRef = useRef(true);
   const promptInputRef = useRef(null);
   const editorPromptInputRef = useRef(null);
   const promptRef = useRef('');
   const editorPromptRef = useRef('');
-  const promptSelectionOffsetRef = useRef(null);
-  const promptComposingRef = useRef(false);
   const imageLocateTimerRef = useRef(null);
   const conversationsReadyRef = useRef(false);
   const conversationsRef = useRef([]);
+  const messagesRef = useRef([]);
+  const replayRequestKeyRef = useRef('');
   const dirtyConversationIdsRef = useRef(new Set());
   const savedConversationFingerprintsRef = useRef(new Map());
   const conversationSaveTimersRef = useRef(new Map());
@@ -1127,7 +2636,13 @@ export default function Workspace() {
   const generationComposerRef = useRef(null);
   const handleSendRef = useRef(null);
   const activeShotPromptRef = useRef({ id: '', prompt: null });
-  const { compactLayout, autoScrollChat } = workspaceSettings;
+  const registeredAgentFileWritesRef = useRef(new Set());
+  const videoPosterRequestsRef = useRef(new Set());
+  const {
+    compactLayout,
+    autoScrollChat,
+    carryPreviousTailFrame,
+  } = workspaceSettings;
   const currentUserId = String(currentUser?.id || '');
 
   const setPrompt = useCallback((value) => {
@@ -1146,83 +2661,51 @@ export default function Workspace() {
     editorPromptRef.current = nextPrompt;
     setEditorPromptState(nextPrompt);
   }, []);
-  const selectedVideoModel = isVideoModel(selectedModel) || selectedModel === videoCapabilities?.model;
-  const selectedImageModel = selectedVideoModel ? DEFAULT_IMAGE_MODEL : selectedModel;
+  const selectedModelId = canonicalWorkspaceModelId(selectedModel);
+  const selectedVideoModel = Boolean(selectedModelId) && (
+    isVideoModel(selectedModelId)
+    || selectedModelId === canonicalWorkspaceModelId(videoCapabilities?.model)
+  );
+  const selectedImageModel = selectedVideoModel ? DEFAULT_IMAGE_MODEL : selectedModelId;
   const selectedImageModelConfig = getImageModelConfig(selectedImageModel);
-  const selectedVideoModelConfig = getVideoModelConfig(selectedModel);
-  const selectedVideoCapability = videoCapabilities?.models?.find(option => option.value === selectedModel);
-  const availableVideoResolutions = selectedVideoModel
-    ? Array.from(new Set(
-      (
-        selectedVideoCapability?.resolutions
-        || (selectedModel === videoCapabilities?.model ? videoCapabilities?.resolutions : null)
-        || selectedVideoModelConfig.resolutions
-        || []
-      )
-        .map(value => String(value || '').trim())
-        .filter(Boolean),
-    ))
-    : [];
-  const availableVideoDurations = selectedVideoModel
-    ? Array.from(new Set(
-      (
-        selectedVideoCapability?.durations
-        || (selectedModel === videoCapabilities?.model ? videoCapabilities?.durations : null)
-        || selectedVideoModelConfig.durations
-        || []
-      )
-        .map(value => Number(value))
-        .filter(Number.isFinite),
-    )).sort((left, right) => left - right)
-    : [];
-  const activeVideoResolution = availableVideoResolutions.includes(selectedVideoResolution)
-    ? selectedVideoResolution
-    : availableVideoResolutions.includes('720p')
-      ? '720p'
-      : availableVideoResolutions[0] || '';
-  const activeVideoDuration = availableVideoDurations.includes(Number(selectedVideoDuration))
-    ? Number(selectedVideoDuration)
-    : availableVideoDurations.includes(5)
-      ? 5
-      : availableVideoDurations[0] || null;
-  const availableAspectRatios = selectedVideoModel
-    ? selectedVideoCapability?.aspectRatios
-      || selectedVideoModelConfig.aspectRatios
-      || videoCapabilities?.aspectRatios
-      || VIDEO_ASPECT_RATIOS
-    : selectedImageModelConfig.aspectRatios || OPENAI_ASPECT_RATIOS;
+  const selectedVideoCapability = videoCapabilities?.models?.find(
+    option => canonicalWorkspaceModelId(option.value) === selectedModelId,
+  );
   const videoModelOptions = useMemo(() => {
     const capabilityModels = Array.isArray(videoCapabilities?.models)
       ? videoCapabilities.models.filter(option => option?.value)
       : [];
-    if (capabilityModels.length > 0) {
-      return capabilityModels.map(option => ({
+    const capabilityOptions = capabilityModels.map(option => {
+      const value = canonicalWorkspaceModelId(option.value);
+      return {
         ...option,
+        value,
+        label: option.label || option.displayName || value,
+        shortLabel: option.shortLabel || option.label || option.displayName || value,
+        displayName: option.displayName || option.label || value,
         family: option.family || 'video',
-        aspectRatios: option.aspectRatios || VIDEO_ASPECT_RATIOS,
-      }));
-    }
-    const capabilityModel = String(videoCapabilities?.model || '').trim();
-    const configuredOption = VIDEO_MODEL_OPTIONS.find(option => option.value === capabilityModel);
-    if (!capabilityModel || configuredOption) return VIDEO_MODEL_OPTIONS;
-    return [
-      ...VIDEO_MODEL_OPTIONS,
-      {
-        value: capabilityModel,
-        label: capabilityModel,
-        shortLabel: capabilityModel,
-        displayName: capabilityModel,
-        capability: w('video.panel'),
-        family: 'video',
-        aspectRatios: videoCapabilities?.aspectRatios || VIDEO_ASPECT_RATIOS,
-      },
-    ];
+        aspectRatios: option.aspectRatios || [],
+        available: option.available !== false,
+      };
+    });
+    const seen = new Set();
+    return capabilityOptions.filter(option => {
+      const value = canonicalWorkspaceModelId(option.value);
+      if (!value || seen.has(value)) return false;
+      seen.add(value);
+      return true;
+    });
   }, [videoCapabilities]);
   const selectedModelOption = useMemo(
     () => [...videoModelOptions, ...VISIBLE_IMAGE_MODEL_OPTIONS]
-      .find(option => option.value === selectedModel)
-      || { value: selectedModel, shortLabel: selectedModel, label: selectedModel, capability: '' },
-    [selectedModel, videoModelOptions],
+      .find(option => canonicalWorkspaceModelId(option.value) === selectedModelId)
+      || {
+        value: selectedModelId,
+        shortLabel: selectedModelId,
+        label: selectedModelId,
+        capability: '',
+      },
+    [selectedModelId, videoModelOptions],
   );
   const updateWorkspaceSetting = (key, value) => {
     setWorkspaceSettings(current => ({ ...current, [key]: value }));
@@ -1264,8 +2747,316 @@ export default function Workspace() {
 
   const activeConversation = conversations.find(conversation => conversation.id === activeConversationId) || null;
   const activeAgentRun = useMemo(() => {
-    return messages.some(message => message.role === 'assistant' && message.status === 'running');
+    const activeRun = agentRunControllerRef.current;
+    return Boolean(
+      activeRun?.controller
+      && !activeRun.controller.signal.aborted
+      && messages.some(message => (
+        message.role === 'assistant'
+        && message.id === activeRun.id
+        && getAssistantDisplayStatus(message) === 'running'
+      )),
+    );
   }, [messages]);
+
+  const closeAgentReplay = useCallback(() => {
+    setReplayOpen(false);
+    setReplayPlaying(false);
+  }, []);
+
+  const openAgentReplay = useCallback(async (runId, requestedStepNumber = null) => {
+    const normalizedRunId = String(runId || '').trim();
+    if (!normalizedRunId) return;
+    setReplayOpen(true);
+    setReplayLoading(true);
+    setReplayError('');
+    setReplayRun(null);
+    setReplayIndex(0);
+    setReplayPlaying(false);
+    setReplaySpeed(1);
+    try {
+      const payload = await api.getAgentRunReplay(normalizedRunId);
+      const replay = {
+        run: payload?.run || null,
+        steps: Array.isArray(payload?.steps) ? payload.steps : [],
+        events: Array.isArray(payload?.events) ? payload.events : [],
+        artifacts: Array.isArray(payload?.artifacts) ? payload.artifacts : [],
+        stats: payload?.stats || null,
+        checkpoint: payload?.checkpoint || null,
+        workspace: payload?.workspace || null,
+      };
+      const requestedIndex = Number.isFinite(requestedStepNumber) && requestedStepNumber > 0
+        ? replay.steps.findIndex(step => Number(step?.step) === requestedStepNumber)
+        : -1;
+      setReplayRun(replay);
+      setReplayIndex(requestedIndex >= 0 ? requestedIndex : 0);
+    } catch (error) {
+      setReplayError(error?.message || w('conversation.replay.error'));
+    } finally {
+      setReplayLoading(false);
+    }
+  }, [w]);
+
+  useEffect(() => {
+    if (!authReady || !requestedReplayRunId) return;
+    const replayRequestKey = `${requestedReplayRunId}:${requestedReplayStep}`;
+    if (replayRequestKeyRef.current === replayRequestKey) return;
+    replayRequestKeyRef.current = replayRequestKey;
+    if (requestedReplayRunId === 'sample-replay') {
+      try {
+        const demoPayload = JSON.parse(localStorage.getItem('pf_agent_replay_demo') || 'null');
+        if (!demoPayload || !Array.isArray(demoPayload.steps) || demoPayload.steps.length === 0) {
+          setReplayOpen(true);
+          setReplayError('示例回放数据不存在，请从 Replay Lab 重新打开');
+          return;
+        }
+        const requestedIndex = Number.isFinite(requestedReplayStep) && requestedReplayStep > 0
+          ? demoPayload.steps.findIndex(step => Number(step?.step) === requestedReplayStep)
+          : -1;
+        setReplayRun(demoPayload);
+        setReplayIndex(requestedIndex >= 0 ? requestedIndex : 0);
+        setReplayLoading(false);
+        setReplayError('');
+        setReplayOpen(true);
+      } catch (error) {
+        setReplayOpen(true);
+        setReplayError(`示例回放数据读取失败：${error?.message || '格式错误'}`);
+      }
+      return;
+    }
+    openAgentReplay(requestedReplayRunId, requestedReplayStep);
+  }, [authReady, openAgentReplay, requestedReplayRunId, requestedReplayStep]);
+
+  useEffect(() => {
+    if (!isPublicShareReplay) return undefined;
+    let active = true;
+    setReplayOpen(true);
+    setReplayLoading(true);
+    setReplayError('');
+    setReplayRun(null);
+    setReplayIndex(0);
+    setReplayPlaying(false);
+
+    api.getAgentSharedReplay(sharedReplayToken)
+      .then(payload => {
+        if (
+          !payload?.run
+          || !Array.isArray(payload.steps)
+          || !Array.isArray(payload.timeline)
+          || !Array.isArray(payload.frames)
+          || !Array.isArray(payload.messages)
+        ) {
+          throw new Error('公开任务记录不完整，无法回放');
+        }
+        validatePublicReplayTimeline(payload);
+        if (!active) return;
+        setReplayIndex(getPublicReplayIndexFromHash(
+          window.location.hash,
+          getPublicReplayFrames(payload).length,
+        ));
+        setReplayRun(payload);
+      })
+      .catch(error => {
+        if (!active) return;
+        setReplayError(error?.message || '公开任务记录读取失败');
+      })
+      .finally(() => {
+        if (active) setReplayLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isPublicShareReplay, sharedReplayToken]);
+
+  const stepAgentReplay = useCallback((offset) => {
+    setReplayIndex(current => {
+      const itemCount = isPublicShareReplay
+        ? publicReplayFrames.length
+        : getReplaySteps(replayRun).length;
+      if (itemCount === 0) return 0;
+      return Math.min(itemCount - 1, Math.max(0, current + Number(offset || 0)));
+    });
+    setReplayPlaying(false);
+  }, [isPublicShareReplay, publicReplayFrames, replayRun]);
+
+  const selectAgentReplayStep = useCallback((index) => {
+    const itemCount = isPublicShareReplay
+      ? publicReplayFrames.length
+      : getReplaySteps(replayRun).length;
+    if (itemCount === 0) return;
+    setReplayIndex(Math.min(itemCount - 1, Math.max(0, Number(index) || 0)));
+    setReplayPlaying(false);
+  }, [isPublicShareReplay, publicReplayFrames, replayRun]);
+
+  const togglePublicReplayPlayback = useCallback(() => {
+    if (publicReplayFrames.length === 0) return;
+    setReplayIndex(current => (
+      current >= publicReplayFrames.length - 1 ? 0 : current
+    ));
+    setReplayPlaying(current => !current);
+  }, [publicReplayFrames.length]);
+
+  useEffect(() => {
+    if (!isPublicShareReplay || replayLoading || publicReplayFrames.length === 0) {
+      return undefined;
+    }
+    const handleKeyDown = event => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement
+        && (
+          target.isContentEditable
+          || target.closest('input, textarea, select, button, a, [role="slider"]')
+        )
+      ) return;
+
+      const key = event.key.toLowerCase();
+      if (event.code === 'Space' || key === 'k') {
+        event.preventDefault();
+        togglePublicReplayPlayback();
+      } else if (key === 'arrowleft' || key === 'j') {
+        event.preventDefault();
+        stepAgentReplay(event.shiftKey ? -10 : -1);
+      } else if (key === 'arrowright' || key === 'l') {
+        event.preventDefault();
+        stepAgentReplay(event.shiftKey ? 10 : 1);
+      } else if (key === 'home' || key === '0') {
+        event.preventDefault();
+        selectAgentReplayStep(0);
+      } else if (key === 'end') {
+        event.preventDefault();
+        selectAgentReplayStep(publicReplayFrames.length - 1);
+      } else if (['1', '2', '3', '4'].includes(key)) {
+        event.preventDefault();
+        setReplaySpeed([0, 0.5, 1, 2, 4][Number(key)]);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    isPublicShareReplay,
+    publicReplayFrames.length,
+    replayLoading,
+    selectAgentReplayStep,
+    stepAgentReplay,
+    togglePublicReplayPlayback,
+  ]);
+
+  useEffect(() => {
+    const itemCount = isPublicShareReplay
+      ? publicReplayFrames.length
+      : getReplaySteps(replayRun).length;
+    if (!replayOpen || !replayPlaying || itemCount === 0) return undefined;
+    const lastIndex = itemCount - 1;
+    if (replayIndex >= lastIndex) return undefined;
+    const currentOffset = Number(publicReplayFrames[replayIndex]?.offsetMs);
+    const nextOffset = Number(publicReplayFrames[replayIndex + 1]?.offsetMs);
+    const delay = isPublicShareReplay
+      && Number.isFinite(currentOffset)
+      && Number.isFinite(nextOffset)
+      ? Math.max(50, (nextOffset - currentOffset) / replaySpeed)
+      : Math.max(200, 820 / replaySpeed);
+    const timerId = window.setTimeout(() => {
+      const nextIndex = replayIndex + 1;
+      setReplayIndex(nextIndex);
+      if (nextIndex >= lastIndex) setReplayPlaying(false);
+    }, delay);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [
+    isPublicShareReplay,
+    publicReplayFrames,
+    replayIndex,
+    replayOpen,
+    replayPlaying,
+    replayRun,
+    replaySpeed,
+  ]);
+
+  useEffect(() => {
+    if (
+      !isPublicShareReplay
+      || replayLoading
+      || publicReplayFrames.length === 0
+    ) return;
+    const nextHash = `#step=${Math.min(replayIndex, publicReplayFrames.length - 1) + 1}`;
+    if (window.location.hash === nextHash) return;
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}${window.location.search}${nextHash}`,
+    );
+  }, [
+    isPublicShareReplay,
+    publicReplayFrames.length,
+    replayIndex,
+    replayLoading,
+  ]);
+
+  useEffect(() => {
+    if (!isPublicShareReplay || publicReplayFrames.length === 0) return undefined;
+    const syncReplayIndex = () => {
+      setReplayPlaying(false);
+      setReplayIndex(getPublicReplayIndexFromHash(
+        window.location.hash,
+        publicReplayFrames.length,
+      ));
+    };
+    window.addEventListener('hashchange', syncReplayIndex);
+    window.addEventListener('popstate', syncReplayIndex);
+    return () => {
+      window.removeEventListener('hashchange', syncReplayIndex);
+      window.removeEventListener('popstate', syncReplayIndex);
+    };
+  }, [isPublicShareReplay, publicReplayFrames.length]);
+
+  useEffect(() => {
+    const runId = String(replayRun?.run?.id || '');
+    if (!replayOpen || !runId) return;
+    if (isPublicShareReplay) {
+      const activeMessage = document.querySelector(
+        '.chat-message[data-replay-active="true"]',
+      );
+      const activeToolStep = activeMessage?.querySelector(
+        '.chat-message__step[data-replay-active-step="true"]',
+      );
+      (activeToolStep || activeMessage)?.scrollIntoView({
+        behavior: replayPlaying ? 'smooth' : 'auto',
+        block: 'nearest',
+      });
+      return;
+    }
+    const runMessage = Array.from(document.querySelectorAll('.chat-message[data-run-id]'))
+      .find(message => message.dataset.runId === runId);
+    runMessage?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [isPublicShareReplay, replayOpen, replayPlaying, replayRun?.run?.id, replayIndex]);
+
+  useEffect(() => {
+    if (!replayOpen) return;
+    if (
+      isPublicShareReplay
+      && !['tool_call', 'tool_result'].includes(
+        publicReplayFrames[replayIndex]?.eventType,
+      )
+    ) return;
+    const selector = getReplayWorkspacePanelSelector(replayStep?.tool);
+    if (!selector) return;
+    document.querySelector(selector)?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  }, [
+    isPublicShareReplay,
+    publicReplayFrames,
+    replayOpen,
+    replayStep?.tool,
+    replayIndex,
+  ]);
+
   const orderedConversations = useMemo(
     () => [...conversations].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))),
     [conversations],
@@ -1296,6 +3087,12 @@ export default function Workspace() {
     setAgentOutputs(normalized.agentOutputs);
     setUploadedImages(normalized.images);
     setUploadedVideos(normalized.videos);
+    setUploadedFiles(normalized.files);
+    setAgentFileIds(
+      normalized.agentFileIds.length > 0
+        ? normalized.agentFileIds
+        : normalized.files.map(file => file.id).filter(Boolean),
+    );
     setHiddenImageKeys([]);
     setHiddenImageIds([]);
   }, []);
@@ -1304,7 +3101,7 @@ export default function Workspace() {
     if (legacyWorkspaceMigratedRef.current) return;
     legacyWorkspaceMigratedRef.current = true;
     const legacy = readLegacyConversationWorkspace();
-    const hasLegacyContent = ['shots', 'referenceAssets', 'agentOutputs', 'images', 'videos']
+    const hasLegacyContent = ['shots', 'referenceAssets', 'agentOutputs', 'images', 'videos', 'files']
       .some(key => (legacy[key] || []).length > 0);
     if (!hasLegacyContent) {
       clearLegacyWorkspaceStorage();
@@ -1460,6 +3257,18 @@ export default function Workspace() {
   }, [conversations]);
 
   useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    if (!conversationsReadyRef.current || agentRunControllerRef.current?.controller) return;
+    const normalized = normalizeStoredMessages(messages);
+    if (!conversationMessagesEqual(normalized, messages)) {
+      setMessages(normalized);
+    }
+  }, [messages]);
+
+  useEffect(() => {
     currentUserIdRef.current = currentUserId;
   }, [currentUserId]);
 
@@ -1500,27 +3309,42 @@ export default function Workspace() {
     if (!autoScrollChat) return;
     const scrollElement = chatScrollRef.current;
     if (!scrollElement) return;
+    if (!chatShouldFollowRef.current) {
+      setShowChatJumpToLatest(true);
+      return;
+    }
     window.requestAnimationFrame(() => {
-      scrollElement.scrollTo({ top: scrollElement.scrollHeight, behavior: 'smooth' });
+      scrollElement.scrollTo({ top: scrollElement.scrollHeight, behavior: 'auto' });
     });
   }, [messages, autoScrollChat]);
 
-  useLayoutEffect(() => {
-    const input = promptInputRef.current;
-    if (!input) return;
+  useEffect(() => {
+    chatShouldFollowRef.current = true;
+  }, [activeConversationId]);
 
-    const nextHtml = renderPromptHtml(prompt);
-    if (input.innerHTML === nextHtml) {
-      promptSelectionOffsetRef.current = null;
-      return;
-    }
+  const handleChatScroll = useCallback(() => {
+    const scrollElement = chatScrollRef.current;
+    if (!scrollElement) return;
+    const distanceFromBottom = scrollElement.scrollHeight
+      - scrollElement.scrollTop
+      - scrollElement.clientHeight;
+    const isNearBottom = distanceFromBottom <= 28;
+    chatShouldFollowRef.current = isNearBottom;
+    if (isNearBottom) setShowChatJumpToLatest(false);
+  }, []);
 
-    input.innerHTML = nextHtml;
-    if (document.activeElement === input && promptSelectionOffsetRef.current !== null) {
-      setEditableSelectionOffset(input, promptSelectionOffsetRef.current);
-    }
-    promptSelectionOffsetRef.current = null;
-  }, [prompt]);
+  const jumpChatToLatest = useCallback(() => {
+    const scrollElement = chatScrollRef.current;
+    if (!scrollElement) return;
+    chatShouldFollowRef.current = true;
+    setShowChatJumpToLatest(false);
+    scrollElement.scrollTo({ top: scrollElement.scrollHeight, behavior: 'smooth' });
+  }, []);
+
+  const resetChatScroll = useCallback(() => {
+    chatShouldFollowRef.current = true;
+    setShowChatJumpToLatest(false);
+  }, []);
 
   useEffect(() => {
     if (!locatedImageId) return undefined;
@@ -1575,8 +3399,16 @@ export default function Workspace() {
       let nextWorkspaceState = localWorkspaceState;
       let workspaceStateError = null;
       let conversationsReadSuccessfully = false;
-      const workspaceStateRequest = api.getWorkspaceState();
-      const conversationsRequest = api.getWorkspaceConversations();
+      const workspaceStateRequest = withWorkspaceTimeout(
+        api.getWorkspaceState(),
+        15000,
+        w('sync.loadTimeout'),
+      );
+      const conversationsRequest = withWorkspaceTimeout(
+        api.getWorkspaceConversations(),
+        15000,
+        w('sync.loadTimeout'),
+      );
       setConversationSyncState('loading');
       setConversationSyncError('');
 
@@ -1606,6 +3438,7 @@ export default function Workspace() {
 
         const remoteIds = new Set(nextConversations.map(conversation => conversation.id));
         const pendingLocal = local.filter(conversation => !remoteIds.has(conversation.id));
+        const importedLocalIds = new Set(pendingLocal.map(conversation => conversation.id));
         if (pendingLocal.length > 0) {
           try {
             const imported = await api.importWorkspaceConversations(pendingLocal);
@@ -1621,6 +3454,9 @@ export default function Workspace() {
             setNotice(error?.message || w('sync.error'));
           }
         }
+        const mergedSnapshots = mergeConversationSnapshots(nextConversations, local, importedLocalIds);
+        nextConversations = mergedSnapshots.conversations;
+        mergedSnapshots.localWins.forEach(id => dirtyConversationIdsRef.current.add(id));
       } catch (error) {
         if (cancelled) return;
         nextConversations = local;
@@ -1706,6 +3542,49 @@ export default function Workspace() {
   }, [conversations, currentUserId]);
 
   useEffect(() => {
+    if (!currentUserId || !conversationsReadyRef.current || !activeConversationId) return undefined;
+    const persistCurrentWorkspaceToCache = () => {
+      const activeConversation = conversationsRef.current.find(
+        conversation => conversation.id === activeConversationId,
+      );
+      if (!activeConversation) return;
+      const nextWorkspace = buildConversationWorkspace({
+        storyboardShots,
+        referenceAssets,
+        agentOutputs,
+        uploadedImages,
+        uploadedVideos,
+        uploadedFiles,
+        agentFileIds,
+        videoStudio: activeConversation.workspace?.videoStudio || null,
+      });
+      const nextConversations = conversationsRef.current.map(conversation => (
+        conversation.id === activeConversationId
+          ? {
+            ...conversation,
+            messages: canonicalMessagesForSave(messagesRef.current),
+            workspace: nextWorkspace,
+            updatedAt: new Date().toISOString(),
+          }
+          : conversation
+      ));
+      saveConversationCache(currentUserIdRef.current || currentUserId, nextConversations);
+    };
+    window.addEventListener('pagehide', persistCurrentWorkspaceToCache);
+    return () => window.removeEventListener('pagehide', persistCurrentWorkspaceToCache);
+  }, [
+    activeConversationId,
+    agentFileIds,
+    agentOutputs,
+    currentUserId,
+    referenceAssets,
+    storyboardShots,
+    uploadedFiles,
+    uploadedImages,
+    uploadedVideos,
+  ]);
+
+  useEffect(() => {
     if (!currentUserId || !conversationsReadyRef.current || !activeConversationId) return;
     const activeConversation = conversationsRef.current.find(
       conversation => conversation.id === activeConversationId,
@@ -1721,6 +3600,9 @@ export default function Workspace() {
       agentOutputs,
       uploadedImages,
       uploadedVideos,
+      uploadedFiles,
+      agentFileIds,
+      videoStudio: activeConversation.workspace?.videoStudio || null,
     });
     const sameWorkspace = conversationWorkspaceEqual(activeConversation.workspace, nextWorkspace);
     if (sameMessages && sameWorkspace && nextTitle === activeConversation.title) return;
@@ -1758,24 +3640,45 @@ export default function Workspace() {
         : conversation
     )));
     queueConversationSave(activeConversationId);
-  }, [messages, storyboardShots, referenceAssets, agentOutputs, uploadedImages, uploadedVideos, activeConversationId, currentUserId, queueConversationSave]);
+  }, [messages, storyboardShots, referenceAssets, agentOutputs, uploadedImages, uploadedVideos, uploadedFiles, agentFileIds, activeConversationId, currentUserId, queueConversationSave]);
 
   useEffect(() => {
     let cancelled = false;
     api.getCreativeVideoCapabilities()
       .then(result => {
         if (cancelled) return;
-        const capabilities = result?.capabilities;
-        if (!Number.isInteger(capabilities?.maxReferenceImages) || capabilities.maxReferenceImages < 1) {
+        const rawCapabilities = result?.capabilities;
+        if (
+          !Array.isArray(rawCapabilities?.models)
+        ) {
           throw new Error(w('system.videoCapabilityError'));
         }
+        const capabilities = mergeVideoCapabilities(rawCapabilities);
         setVideoCapabilities(capabilities);
-        setSelectedModel(current => (
-          isVideoModel(current) ? current : capabilities.defaultModel || capabilities.model || current
-        ));
+        setVideoCapabilitiesError(false);
+        setSelectedModel(current => {
+          const currentModel = canonicalWorkspaceModelId(current);
+          const currentIsAvailable = capabilities.models.some(option => (
+            option.available !== false
+            && canonicalWorkspaceModelId(option.value) === currentModel
+          ));
+          if (currentIsAvailable) return currentModel;
+          const firstAvailableModel = capabilities.models.find(option => option.available !== false);
+          return canonicalWorkspaceModelId(
+            capabilities.defaultModel
+              || capabilities.model
+              || firstAvailableModel?.value
+              || currentModel,
+          );
+        });
       })
       .catch(() => {
-        // 能力读取失败不打扰用户，提交时由服务端校验。
+        if (cancelled) return;
+        // A failed capability probe is not proof that every model is down.
+        // Keep the static contract usable and let the backend perform
+        // provider failover when the generation request is submitted.
+        setVideoCapabilities(current => current || createUnknownVideoCapabilities());
+        setVideoCapabilitiesError(true);
       });
     return () => {
       cancelled = true;
@@ -1822,16 +3725,42 @@ export default function Workspace() {
     };
     const uploaded = uploadedImages.map(image => {
       const sourceType = image?.sourceType || getStoredImageSourceType(image);
+      const sourceShotId = image?.sourceShotId || image?.storyboardShotId || '';
+      const sourceShot = sourceShotId
+        ? storyboardShots.find(shot => String(shot?.id || '').trim() === String(sourceShotId).trim())
+        : null;
+      const sourceShotScene = image?.sourceShotScene || sourceShot?.scene || '';
+      const tailFrameAlias = sourceType === 'tailFrame' && (sourceShotScene || sourceShotId)
+        ? getStoryboardTailFrameAlias({
+          scene: sourceShotScene,
+          id: sourceShotId,
+        })
+        : '';
       return {
         ...image,
         title: stripImageSourceSuffix(image?.title) || i18n.t('workspace.asset.imageNameFallback'),
         meta: sourceLabels[sourceType] || sourceLabels.uploaded,
         sourceType,
+        ...(sourceShotScene ? { sourceShotScene } : {}),
+        ...(tailFrameAlias ? {
+          name: image?.name || tailFrameAlias,
+          mention: image?.mention || `@${tailFrameAlias}`,
+        } : {}),
       };
     });
-    const generated = conversationGenerationHistory
-      .filter(item => item?.imageUrl)
-      .map(item => ({
+    const generatedItems = conversationGenerationHistory.filter(item => item?.imageUrl);
+    const versionCounts = new Map();
+    generatedItems.forEach(item => {
+      const groupKey = getGeneratedImageVersionGroupKey(item);
+      versionCounts.set(groupKey, (versionCounts.get(groupKey) || 0) + 1);
+    });
+    const versionIndexes = new Map();
+    const generated = generatedItems.map(item => {
+      const versionGroupKey = getGeneratedImageVersionGroupKey(item);
+      const versionIndex = versionIndexes.get(versionGroupKey) || 0;
+      versionIndexes.set(versionGroupKey, versionIndex + 1);
+      const versionCount = versionCounts.get(versionGroupKey) || 1;
+      return {
         id: `history-${item.id}`,
         title: getGeneratedImageTitle(item, {
           referenceAssets,
@@ -1847,7 +3776,11 @@ export default function Workspace() {
         referenceAssetIds: item.referenceAssetIds || item.generationOptions?.referenceAssetIds || [],
         storyboardShotId: item.storyboardShotId || item.generationOptions?.storyboardShotId || '',
         sourceChannel: item.sourceChannel || '',
-      }));
+        versionGroupKey,
+        version: versionCount - versionIndex,
+        versionCount,
+      };
+    });
     const hiddenKeys = new Set(hiddenImageKeys);
     const all = [...uploaded, ...generated];
     const seen = new Set();
@@ -1872,11 +3805,23 @@ export default function Workspace() {
     i18n.language,
   ]);
 
-  const visibleImageAssets = useMemo(
-    () => imageAssets.filter((image, index) => index < imageVisibleCount || selectedImages.includes(image.id)),
-    [imageAssets, imageVisibleCount, selectedImages],
-  );
-  const canLoadMoreImages = imageVisibleCount < imageAssets.length;
+  const visibleImageAssets = useMemo(() => {
+    const source = displayedImageAssets || imageAssets;
+    return source.filter((image, index) => (
+      index < imageVisibleCount
+      || (replayOpen
+        ? replayWorkspaceSnapshot?.selectedImageIds?.includes(image.id)
+        : selectedImages.includes(image.id))
+    ));
+  }, [
+    displayedImageAssets,
+    imageAssets,
+    imageVisibleCount,
+    replayOpen,
+    replayWorkspaceSnapshot,
+    selectedImages,
+  ]);
+  const canLoadMoreImages = imageVisibleCount < (displayedImageAssets || imageAssets).length;
   const activeShot = storyboardShots.find(shot => shot.id === activeShotId) || storyboardShots[0] || null;
   const activeImageAssets = useMemo(
     () => imageAssets.filter(image => selectedImages.includes(image.id)),
@@ -1949,7 +3894,77 @@ export default function Workspace() {
       return true;
     });
   }, [agentOutputs, uploadedVideos]);
+  const getShotContinuity = useCallback((shot, enabled = carryPreviousTailFrame) => getStoryboardContinuityContext({
+    shots: storyboardShots,
+    shot,
+    videos: videoAssets,
+    outputs: agentOutputs,
+    images: imageAssets,
+    enabled,
+    mode: getStoryboardContinuityMode(selectedVideoCapability),
+  }), [
+    agentOutputs,
+    carryPreviousTailFrame,
+    imageAssets,
+    selectedVideoCapability,
+    storyboardShots,
+    videoAssets,
+  ]);
+  const getShotEditorPrompt = useCallback((shot, promptText, enabled = carryPreviousTailFrame) => {
+    const text = String(promptText || '').trim();
+    const continuity = getShotContinuity(shot, enabled);
+    return continuity.enabled && continuity.available && continuity.tailFrameMention
+      ? ensureStoryboardTailFrameMention(text, continuity.tailFrameMention)
+      : text;
+  }, [carryPreviousTailFrame, getShotContinuity]);
+
+  useEffect(() => {
+    const candidates = videoAssets.filter(video => {
+      const source = String(video?.src || '').trim();
+      const poster = video?.poster || video?.thumbnail || video?.thumbnailUrl;
+      const key = `${video?.id || ''}:${source}`;
+      return Boolean(source)
+        && !poster
+        && !videoPosters[key]
+        && !videoPosterRequestsRef.current.has(key);
+    });
+    if (candidates.length === 0) return undefined;
+
+    candidates.forEach(video => {
+      const source = String(video.src || '').trim();
+      const key = `${video.id || ''}:${source}`;
+      videoPosterRequestsRef.current.add(key);
+      captureVideoPoster(source)
+        .then(poster => {
+          if (!poster) return;
+          setVideoPosters(current => (
+            current[key] ? current : { ...current, [key]: poster }
+          ));
+          setUploadedVideos(current => current.map(item => (
+            item.id === video.id ? { ...item, poster, thumbnailUrl: poster } : item
+          )));
+          setAgentOutputs(current => current.map(item => (
+            item.id === video.id ? { ...item, poster, thumbnailUrl: poster } : item
+          )));
+        })
+        .catch(error => {
+          console.warn(`[workspace] video poster unavailable for ${key}: ${error.message}`);
+        })
+        .finally(() => {
+          videoPosterRequestsRef.current.delete(key);
+        });
+    });
+
+    return undefined;
+  }, [videoAssets]);
+
+  const workspaceVideoAssets = displayedVideoAssets || videoAssets;
   const activeVideo = videoAssets.find(video => video.id === selectedVideo) || null;
+  const agentFiles = useMemo(
+    () => uploadedFiles.filter(file => agentFileIds.includes(file.id)),
+    [agentFileIds, uploadedFiles],
+  );
+  const workspaceAgentFiles = displayedAgentFiles || agentFiles;
   const activeVideoJobs = useMemo(() => agentOutputs
     .filter(output => (
       output?.type === 'video'
@@ -1986,6 +4001,7 @@ export default function Workspace() {
     const second = new Date(b.createdAt || 0).getTime();
     return second - first;
   }), [activeVideoJobs, generationJobs]);
+  const visibleEditorQueueItems = replayOpen ? [] : editorQueueItems;
   const pendingShotRequests = useMemo(() => storyboardShots.map(shot => {
     const promptText = String(shot?.prompt || shot?.description || '').trim();
     const referenceAssetRecords = getShotReferenceAssetRecords(shot);
@@ -1993,12 +4009,13 @@ export default function Workspace() {
     const missingReferenceAssets = referenceAssetRecords.filter(asset => (
       !findCompletedImageForReferenceAsset(asset, imageAssets, generationHistory)
     ));
-    const completedImage = promptText
-      ? generationHistory.find(item => (
+    const completedImages = promptText
+      ? conversationGenerationHistory.filter(item => (
         item?.imageUrl
         && String(item.storyboardShotId || item.generationOptions?.storyboardShotId || '').trim() === shot.id
       ))
-      : null;
+      : [];
+    const completedImage = completedImages[0] || null;
     const completedVideo = agentOutputs.find(output => (
       output?.type === 'video'
       && output?.shotId === shot.id
@@ -2024,6 +4041,7 @@ export default function Workspace() {
       referenceAssetRecords,
       referenceAssets,
       missingReferenceAssets,
+      completedImages,
       completedImage,
       completedVideo,
       activeJob,
@@ -2035,7 +4053,7 @@ export default function Workspace() {
     };
   }), [
     agentOutputs,
-    generationHistory,
+    conversationGenerationHistory,
     generationJobs,
     generatingShotIds,
     getShotReferenceAssetRecords,
@@ -2066,8 +4084,23 @@ export default function Workspace() {
     };
   }), [generationHistory, generationJobs, generatingReferenceAssetIds, imageAssets, referenceAssets]);
   const pendingGenerationRequest = useMemo(
-    () => pendingShotRequests.find(request => request.shot.id === pendingGenerationShotId) || null,
-    [pendingGenerationShotId, pendingShotRequests],
+    () => {
+      if (pendingGenerationShotId == null) return null;
+      const shot = storyboardShots.find(item => String(item.id) === String(pendingGenerationShotId));
+      if (!shot) return null;
+      const request = pendingShotRequests.find(
+        item => String(item.shot.id) === String(pendingGenerationShotId),
+      );
+      return {
+        ...request,
+        id: request?.id || `generation-request-${shot.id}`,
+        shot,
+        prompt: request?.prompt || shot.videoPrompt || shot.prompt || shot.description || '',
+        referenceAssets: request?.referenceAssets || getShotReferenceAssets(shot),
+        status: 'ready',
+      };
+    },
+    [getShotReferenceAssets, pendingGenerationShotId, pendingShotRequests, storyboardShots],
   );
   const pendingReferenceImageRequest = useMemo(
     () => referenceImageRequests.find(request => request.asset.id === pendingReferenceAssetId) || null,
@@ -2084,6 +4117,174 @@ export default function Workspace() {
       generationHistory,
     });
   }, [generationHistory, imageAssets, referenceAssets]);
+  const findVideoForMention = useCallback((mentionName) => {
+    const normalizedMentionName = normalizeReferenceMentionName(mentionName);
+    if (!normalizedMentionName) return null;
+    const exactMatch = videoAssets.find(video => [
+      video?.title,
+      video?.name,
+      video?.label,
+    ].map(normalizeReferenceMentionName).filter(Boolean).includes(normalizedMentionName));
+    if (exactMatch) return exactMatch;
+    return videoAssets.find(video => [
+      video?.title,
+      video?.name,
+      video?.label,
+    ].map(normalizeReferenceMentionName).filter(Boolean).some(alias => (
+      alias.includes(normalizedMentionName) || normalizedMentionName.includes(alias)
+    ))) || null;
+  }, [videoAssets]);
+  const resolvePromptMention = useCallback((mentionName) => ({
+    asset: findReferenceAssetForMention(mentionName),
+    image: findImageForMention(mentionName),
+    video: findVideoForMention(mentionName),
+  }), [findImageForMention, findReferenceAssetForMention, findVideoForMention]);
+  const getPromptReferenceImages = useCallback((value) => {
+    const resolved = extractReferenceMentionTokens(value)
+      .map(mention => findImageForMention(mention))
+      .filter(Boolean);
+    return [...new Map(resolved.map(image => [image.id, image])).values()];
+  }, [findImageForMention]);
+  const getPromptReferenceVideos = useCallback((value) => {
+    const resolved = extractReferenceMentionTokens(value)
+      .map(mention => findVideoForMention(mention))
+      .filter(Boolean);
+    return [...new Map(resolved.map(video => [video.id, video])).values()];
+  }, [findVideoForMention]);
+  const capabilityPrompt = pendingGenerationRequest ? editorPrompt : prompt;
+  const capabilityImageReferences = pendingGenerationRequest
+    ? pendingGenerationRequest.referenceAssets || []
+    : getPromptReferenceImages(capabilityPrompt);
+  const capabilityVideoReferences = getPromptReferenceVideos(capabilityPrompt);
+  const capabilityAudioReferences = [...new Map(
+    extractReferenceMentionTokens(capabilityPrompt)
+      .map(mention => findReferenceAssetForMention(mention))
+      .filter(asset => String(asset?.type || '').toLowerCase() === 'audio')
+      .map(asset => [asset.id || asset.key || asset.name, asset]),
+  ).values()];
+  const videoReferenceCounts = {
+    images: new Set(capabilityImageReferences
+      .map(asset => asset?.id || asset?.src || asset?.imageUrl || asset?.url)
+      .filter(Boolean)).size,
+    videos: new Set(capabilityVideoReferences
+      .map(asset => asset?.id || asset?.src || asset?.videoUrl || asset?.url)
+      .filter(Boolean)).size,
+    audios: capabilityAudioReferences.length,
+  };
+  const videoProviderCapabilities = new Map(
+    (selectedVideoCapability?.providers || [])
+      .map(provider => [provider.provider, provider]),
+  );
+  const videoCombinations = (selectedVideoCapability?.combinations || []).flatMap(combination => {
+    const providers = (combination.providers || []).filter(providerId => {
+      const provider = videoProviderCapabilities.get(providerId);
+      if (!provider) return false;
+      const supportsCount = (count, supported, maximum) => count === 0 || (
+        supported && (maximum === null ? count === 1 : count <= maximum)
+      );
+      if (!supportsCount(
+        videoReferenceCounts.images,
+        provider.supportsReferenceImages,
+        provider.maxReferenceImages,
+      )) return false;
+      if (!supportsCount(
+        videoReferenceCounts.videos,
+        provider.supportsReferenceVideos,
+        provider.maxReferenceVideos,
+      )) return false;
+      if (!supportsCount(
+        videoReferenceCounts.audios,
+        provider.supportsReferenceAudio,
+        provider.maxReferenceAudios,
+      )) return false;
+      const totalReferences = videoReferenceCounts.images
+        + videoReferenceCounts.videos
+        + videoReferenceCounts.audios;
+      if (provider.maxReferenceTotal !== null && totalReferences > provider.maxReferenceTotal) {
+        return false;
+      }
+      if (videoReferenceCounts.videos > 0
+        && videoReferenceCounts.images === 0
+        && provider.referenceVideoRequiresImage) return false;
+      if (videoReferenceCounts.audios > 0
+        && videoReferenceCounts.images === 0
+        && provider.referenceAudioRequiresImage) return false;
+      return true;
+    });
+    const durations = [...new Set(providers.flatMap(providerId => (
+      combination.providerDurations?.[providerId] || []
+    )))].sort((left, right) => left - right);
+    return providers.length > 0 && durations.length > 0
+      ? [{ ...combination, providers, durations }]
+      : [];
+  });
+  const availableAspectRatios = selectedVideoModel
+    ? [...new Set(videoCombinations.map(item => item.aspectRatio))]
+    : selectedImageModelConfig.aspectRatios || OPENAI_ASPECT_RATIOS;
+  const activeAspectRatio = availableAspectRatios.includes(selectedAspectRatio)
+    ? selectedAspectRatio
+    : availableAspectRatios[0] || '';
+  const availableVideoResolutions = selectedVideoModel
+    ? Array.from(new Set(
+      videoCombinations
+        .filter(item => item.aspectRatio === activeAspectRatio)
+        .map(item => String(item.resolution || '').trim())
+        .filter(Boolean),
+    ))
+    : [];
+  const activeVideoResolution = availableVideoResolutions.includes(selectedVideoResolution)
+    ? selectedVideoResolution
+    : availableVideoResolutions.includes('720p')
+      ? '720p'
+      : availableVideoResolutions[0] || '';
+  const supportedVideoDurations = videoCombinations.find(item => (
+    item.resolution === activeVideoResolution && item.aspectRatio === activeAspectRatio
+  ))?.durations || [];
+  const availableVideoDurations = selectedVideoModel
+    ? Array.from(new Set(
+      supportedVideoDurations
+        .map(value => Number(value))
+        .filter(value => [5, 10, 15, 30].includes(value)),
+    )).sort((left, right) => left - right)
+    : [];
+  const activeVideoDuration = availableVideoDurations.includes(Number(selectedVideoDuration))
+    ? Number(selectedVideoDuration)
+    : availableVideoDurations.includes(5)
+      ? 5
+      : availableVideoDurations[0] || null;
+  useEffect(() => {
+    if (!selectedVideoModel || !selectedVideoCapability) return;
+    if (
+      availableAspectRatios.length > 0
+      && !availableAspectRatios.includes(selectedAspectRatio)
+    ) {
+      setSelectedAspectRatio(availableAspectRatios[0]);
+    }
+    if (
+      availableVideoResolutions.length > 0
+      && !availableVideoResolutions.includes(selectedVideoResolution)
+    ) {
+      setSelectedVideoResolution(activeVideoResolution);
+    }
+    if (
+      availableVideoDurations.length > 0
+      && !availableVideoDurations.includes(Number(selectedVideoDuration))
+    ) {
+      setSelectedVideoDuration(activeVideoDuration);
+    }
+  }, [
+    activeAspectRatio,
+    activeVideoDuration,
+    activeVideoResolution,
+    availableAspectRatios,
+    availableVideoDurations,
+    availableVideoResolutions,
+    selectedAspectRatio,
+    selectedVideoCapability,
+    selectedVideoDuration,
+    selectedVideoModel,
+    selectedVideoResolution,
+  ]);
   const syncShotReferenceClips = useCallback((shot) => {
     const sourceImages = getShotReferenceAssets(shot);
     const sourceIds = [...new Set(sourceImages.map(image => image.id).filter(Boolean))];
@@ -2109,7 +4310,14 @@ export default function Workspace() {
     setEditorDeskMode('editor');
     setEditorTool(null);
     setEditorSelectionRect(null);
-    setPendingImageEditRequest(null);
+    setEditorPrompt('');
+    setPendingImageEditRequest({
+      imageId: image.id,
+      action: 'custom',
+      label: w('editor.imageEdit'),
+      promptPrefix: '',
+    });
+    setIsEditorPromptOpen(true);
     setSelectedImages(current => {
       if (current.includes(image.id)) {
         setNotice(w('notice.locatedInClip', { title: image.title }));
@@ -2140,64 +4348,26 @@ export default function Workspace() {
     }
   }, []);
 
-  const handlePromptInput = useCallback((event) => {
-    const input = event.currentTarget;
-    // IME 组合期间（拼音未上屏）绝不能重写 innerHTML，否则组合串被销毁、光标乱跳。
-    if (promptComposingRef.current) {
-      promptSelectionOffsetRef.current = getEditableSelectionOffset(input);
-      return;
-    }
-    const nextPrompt = getEditableText(input);
-    const selectionOffset = getEditableSelectionOffset(input);
-    promptSelectionOffsetRef.current = selectionOffset;
-    const nextHtml = renderPromptHtml(nextPrompt);
-
-    if (input.innerHTML !== nextHtml) {
-      input.innerHTML = nextHtml;
-    }
-    if (document.activeElement === input) {
-      setEditableSelectionOffset(input, selectionOffset);
-    }
-
-    promptRef.current = nextPrompt;
-    setPromptState(current => current === nextPrompt ? current : nextPrompt);
-    setHasPrompt(current => {
-      const nextHasPrompt = Boolean(nextPrompt.trim());
-      return current === nextHasPrompt ? current : nextHasPrompt;
-    });
-  }, []);
-
   const clearComposer = useCallback(() => {
-    promptSelectionOffsetRef.current = null;
-    if (promptInputRef.current) {
-      promptInputRef.current.innerHTML = '';
-      promptInputRef.current.focus();
-    }
+    promptInputRef.current?.focus();
     setPrompt('');
-    setSelectedImages([]);
-    setSelectedVideo(null);
-  }, []);
-
-  const handlePromptPaste = useCallback((event) => {
-    const pastedText = event.clipboardData?.getData('text/plain');
-    if (!pastedText) return;
-    event.preventDefault();
-    insertEditableText(event.currentTarget, pastedText);
   }, []);
 
   const handlePromptKeyDown = useCallback((event) => {
     // 输入法组合中的按键（包括用于确认候选词的回车）不做任何拦截。
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    const mentionLink = event.target.closest?.('[data-mention]');
+    if (mentionLink && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
-      handleSendRef.current?.();
+      event.stopPropagation();
+      locateImageForMention(mentionLink.dataset.mention);
       return;
     }
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      insertEditableText(event.currentTarget, '\n');
+      handleSendRef.current?.();
     }
-  }, []);
+  }, [locateImageForMention]);
 
   // 工作区资产属于当前对话：切换对话时整组替换，不再写全局 localStorage。
 
@@ -2244,25 +4414,58 @@ export default function Workspace() {
         const resolved = await Promise.all(pendingVideoOutputs.map(async output => {
           try {
             const result = await api.getAgentVideoTask(output.videoJobId);
+            const continuityUpdate = result?.continuity
+              ? {
+                  continuity: {
+                    ...(output.continuity || {}),
+                    sourceShotId: result.continuity.sourceShotId
+                      || output.continuity?.sourceShotId
+                      || '',
+                    tailFrameUrl: result.continuity.url
+                      || output.continuity?.tailFrameUrl
+                      || '',
+                    mention: result.continuity.mention
+                      || output.continuity?.mention
+                      || '',
+                    mode: result.continuity.mode
+                      || output.continuity?.mode
+                      || 'first_reference',
+                    binding: result.continuity,
+                  },
+                }
+              : {};
             if (result?.status === 'completed' && result.video?.url) {
               return {
                 id: output.id,
                 src: result.video.url,
                 pending: false,
                 status: 'completed',
-                meta: w('agent.videoCompleted'),
+                meta: w('asset.agentVideo'),
                 error: '',
+                ...continuityUpdate,
               };
             }
             if (result?.status === 'failed') {
-              const error = result.error || w('agent.videoFailed');
+              const error = result.error || w('notice.shotVideoFailed');
               return {
                 id: output.id,
                 src: '',
                 pending: false,
                 status: 'failed',
-                meta: w('agent.generationFailed', { error }),
+                meta: `${w('notice.shotVideoFailed')}: ${error}`,
                 error,
+                ...continuityUpdate,
+              };
+            }
+            if (['queued', 'submitting', 'processing'].includes(result?.status)) {
+              return {
+                id: output.id,
+                src: '',
+                pending: true,
+                status: result.status,
+                meta: getQueueStatusLabel(result.status),
+                error: '',
+                ...continuityUpdate,
               };
             }
           } catch (error) {
@@ -2272,7 +4475,7 @@ export default function Workspace() {
                 src: '',
                 pending: false,
                 status: 'failed',
-                meta: w('agent.videoExpired'),
+                meta: w('notice.shotVideoFailed'),
                 error: error.message,
               };
             }
@@ -2309,6 +4512,10 @@ export default function Workspace() {
           const update = updateMap.get(output.id);
           return update ? { ...output, ...update } : output;
         }));
+        if (updates.some(update => update.src) && activeConversationId) {
+          dirtyConversationIdsRef.current.add(activeConversationId);
+          queueConversationSave(activeConversationId, 50);
+        }
       } finally {
         polling = false;
       }
@@ -2345,10 +4552,10 @@ export default function Workspace() {
     };
   }, [activeShot, isEditorPromptOpen, setEditorPrompt, storyboardShots, syncShotReferenceClips]);
 
-  const activeEditorImage = editorSelection?.type === 'image'
+  const activeEditorImage = !replayOpen && editorSelection?.type === 'image'
     ? imageAssets.find(image => image.id === editorSelection.id) || null
     : null;
-  const activeEditorVideo = editorSelection?.type === 'video'
+  const activeEditorVideo = !replayOpen && editorSelection?.type === 'video'
     ? videoAssets.find(video => video.id === editorSelection.id) || null
     : null;
   const activeEditorMedia = activeEditorImage || activeEditorVideo;
@@ -2357,12 +4564,48 @@ export default function Workspace() {
       activeEditorMedia.storyboardShotId || activeEditorMedia.shotId || '',
     )) || null
     : activeShot;
+  const editorModelKind = pendingImageEditRequest
+    ? 'image'
+    : activeEditorVideo
+      ? 'video'
+      : activeEditorImage
+        ? 'image'
+        : pendingGenerationRequest
+          ? 'video'
+          : pendingReferenceImageRequest
+            ? 'image'
+            : editorGenerationKind;
+  const editorContinuity = pendingGenerationRequest && editorModelKind === 'video'
+    ? getShotContinuity(pendingGenerationRequest.shot)
+    : null;
+  const handleToggleContinuity = () => {
+    const nextEnabled = !carryPreviousTailFrame;
+    updateWorkspaceSetting('carryPreviousTailFrame', nextEnabled);
+    const shot = pendingGenerationRequest?.shot;
+    if (!shot || editorModelKind !== 'video') return;
+    const nextContinuity = getShotContinuity(shot, nextEnabled);
+    const currentPrompt = editorPromptRef.current;
+    setEditorPrompt(nextEnabled && nextContinuity.available
+      ? ensureStoryboardTailFrameMention(currentPrompt, nextContinuity.tailFrameMention)
+      : removeStoryboardTailFrameMention(currentPrompt, nextContinuity.tailFrameMention));
+  };
+  const editorVersionImages = useMemo(() => {
+    const versionGroupKey = activeEditorImage?.versionGroupKey
+      || (activeEditorShot?.id ? `shot:${activeEditorShot.id}` : '');
+    if (!versionGroupKey) return [];
+    return imageAssets.filter(image => image.versionGroupKey === versionGroupKey);
+  }, [activeEditorImage, activeEditorShot, imageAssets]);
 
   const toggleImage = (image) => {
+    switchToImageModel();
     setEditorSelection({ type: 'image', id: image.id });
+    setEditorGenerationKind('image');
+    setEditorDeskMode('editor');
     setEditorTool(null);
     setEditorSelectionRect(null);
+    setEditorPrompt('');
     setPendingImageEditRequest(null);
+    setIsEditorPromptOpen(false);
     setSelectedImages(current => {
       const isSelected = current.includes(image.id);
       const next = isSelected
@@ -2373,6 +4616,27 @@ export default function Workspace() {
         : w('notice.addedToClipSimple', { title: image.title }));
       return next;
     });
+  };
+
+  const removeImageReference = (image) => {
+    if (!image) return;
+    setSelectedImages(current => current.filter(id => id !== image.id));
+    setNotice(w('chat.removeImage', { title: image.title }));
+  };
+
+  const selectImageVersion = (image) => {
+    if (!image) return;
+    switchToImageModel();
+    setEditorSelection({ type: 'image', id: image.id });
+    setEditorGenerationKind('image');
+    setEditorDeskMode('editor');
+    setEditorTool(null);
+    setEditorSelectionRect(null);
+    setEditorPrompt('');
+    setPendingImageEditRequest(null);
+    setPendingGenerationShotId(null);
+    setPendingReferenceAssetId(null);
+    setIsEditorPromptOpen(false);
   };
 
   const removeImageFromWorkspace = (image) => {
@@ -2399,7 +4663,31 @@ export default function Workspace() {
     setPendingImageEditRequest(null);
     setPendingReferenceAssetId(null);
     setPendingGenerationShotId(shot.id);
-    setEditorPrompt(shot.prompt || shot.description || '');
+    if (!selectedVideoModel) switchToVideoModel();
+    setEditorGenerationKind('video');
+    setEditorPrompt(getShotEditorPrompt(
+      shot,
+      shot.videoPrompt || shot.prompt || shot.description || '',
+    ));
+    setIsEditorPromptOpen(true);
+    setEditorDeskMode('editor');
+  };
+
+  const openEditorRegenerateImage = (image) => {
+    if (!image) return;
+    switchToImageModel();
+    setEditorTool(null);
+    setEditorSelectionRect(null);
+    setPendingGenerationShotId(null);
+    setPendingReferenceAssetId(null);
+    setEditorGenerationKind('image');
+    setPendingImageEditRequest({
+      imageId: image.id,
+      action: 'regenerate',
+      label: w('editor.regenerateImage'),
+      promptPrefix: '',
+    });
+    setEditorPrompt(image.prompt || activeEditorShot?.prompt || '');
     setIsEditorPromptOpen(true);
     setEditorDeskMode('editor');
   };
@@ -2410,24 +4698,40 @@ export default function Workspace() {
     setPendingImageEditRequest(null);
     setPendingGenerationShotId(null);
     setPendingReferenceAssetId(asset.id);
+    setEditorGenerationKind('image');
     setEditorPrompt(asset.prompt || '');
     setIsEditorPromptOpen(true);
     setEditorDeskMode('editor');
   };
 
   const selectShot = (shot, { prepareGeneration = false } = {}) => {
-    if (!selectedVideoModel) switchToVideoModel();
+    setEditorDeskMode('editor');
     setActiveShotId(shot.id);
     setPendingImageEditRequest(null);
     setPendingReferenceAssetId(null);
-    setPendingGenerationShotId(prepareGeneration ? shot.id : null);
-    setEditorPrompt(shot.prompt || '');
-    setIsEditorPromptOpen(prepareGeneration);
     syncShotReferenceClips(shot);
     const referenceImages = getShotReferenceAssets(shot);
     const missingReferenceAssets = getShotReferenceAssetRecords(shot).filter(asset => (
       !findCompletedImageForReferenceAsset(asset, imageAssets, generationHistory)
     ));
+    const completedImage = !prepareGeneration
+      ? pendingShotRequests.find(request => request.shot.id === shot.id)?.completedImage
+      : null;
+    const completedImageAsset = completedImage
+      ? imageAssets.find(image => (image.src || image.imageUrl) === completedImage.imageUrl)
+      : null;
+    const videoPrompt = [shot.videoPrompt, shot.prompt, shot.description]
+      .find(value => String(value || '').trim()) || '';
+    if (!completedImageAsset && !selectedVideoModel) switchToVideoModel();
+    setPendingGenerationShotId(completedImageAsset ? null : shot.id);
+    setEditorSelection(completedImageAsset ? { type: 'image', id: completedImageAsset.id } : null);
+    setEditorGenerationKind(completedImageAsset ? 'image' : 'video');
+    if (completedImageAsset) switchToImageModel();
+    if (completedImageAsset) setEditorDeskMode('editor');
+    setEditorTool(null);
+    setEditorSelectionRect(null);
+    setEditorPrompt(completedImageAsset ? '' : getShotEditorPrompt(shot, videoPrompt));
+    setIsEditorPromptOpen(!completedImageAsset);
     if (prepareGeneration) {
       setIsEditorPromptOpen(true);
       setEditorDeskMode('editor');
@@ -2437,7 +4741,7 @@ export default function Workspace() {
           names: missingReferenceAssets.map(asset => `「${asset.name}」`).join('、'),
         })
         : w('notice.shotPromptReady', { scene: shot.scene }));
-    } else {
+    } else if (!completedImageAsset) {
       setNotice(referenceImages.length > 0
         ? w('notice.shotReady', { scene: shot.scene })
         : missingReferenceAssets.length > 0
@@ -2450,10 +4754,11 @@ export default function Workspace() {
   };
 
   const selectReferenceAsset = (asset) => {
+    setEditorDeskMode('editor');
     switchToImageModel();
+    setEditorGenerationKind('image');
     setPendingImageEditRequest(null);
     setPendingGenerationShotId(null);
-    setPendingReferenceAssetId(asset.id);
     setEditorPrompt(asset.prompt);
     const image = findCompletedImageForReferenceAsset(asset, imageAssets, generationHistory);
     if (image) {
@@ -2462,11 +4767,19 @@ export default function Workspace() {
       setEditorTool(null);
       setEditorSelectionRect(null);
       setPendingImageEditRequest(null);
+      setPendingReferenceAssetId(null);
+      setIsEditorPromptOpen(false);
+      setEditorPrompt('');
+    } else {
+      setPendingReferenceAssetId(asset.id);
+      setIsEditorPromptOpen(true);
     }
-    setNotice(w('notice.assetSelected', {
-      type: getReferenceAssetTypeLabel(asset.type),
-      name: asset.name,
-    }));
+    if (!image) {
+      setNotice(w('notice.assetSelected', {
+        type: getReferenceAssetTypeLabel(asset.type),
+        name: asset.name,
+      }));
+    }
   };
 
   const deleteShot = (shot) => {
@@ -2868,6 +5181,17 @@ export default function Workspace() {
     }
   };
 
+  const handleCopyAssistantMessage = async (message) => {
+    const text = String(message?.text || '').trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(w('conversation.copiedMessage'));
+    } catch {
+      setNotice(w('conversation.copyUnavailable'));
+    }
+  };
+
   const switchToImageModel = () => {
     const modelConfig = getImageModelConfig(DEFAULT_IMAGE_MODEL);
     const aspectRatios = modelConfig.aspectRatios || OPENAI_ASPECT_RATIOS;
@@ -2883,38 +5207,45 @@ export default function Workspace() {
   };
 
   const switchToVideoModel = () => {
-    const nextModel = videoCapabilities?.defaultModel
+    const preferredModel = canonicalWorkspaceModelId(videoCapabilities?.defaultModel
       || videoCapabilities?.model
-      || DEFAULT_VIDEO_MODEL;
+      || '');
+    const nextModel = videoModelOptions.some(option => (
+      option.available !== false && option.value === preferredModel
+    ))
+      ? preferredModel
+      : videoModelOptions.find(option => option.available !== false)?.value
+        || preferredModel
+        || DEFAULT_VIDEO_MODEL;
     const modelOption = videoModelOptions.find(option => option.value === nextModel);
-    const modelConfig = modelOption || getVideoModelConfig(nextModel);
-    const aspectRatios = modelConfig.aspectRatios
-      || videoCapabilities?.aspectRatios
-      || VIDEO_ASPECT_RATIOS;
+    const aspectRatios = modelOption?.aspectRatios || [];
     setSelectedModel(nextModel);
     setOpenComposerMenu(null);
-    setSelectedAspectRatio(current => (
-      aspectRatios.includes(current)
-        ? current
-        : aspectRatios.includes(DEFAULT_WORKSPACE_ASPECT_RATIO)
-          ? DEFAULT_WORKSPACE_ASPECT_RATIO
-          : aspectRatios[0]
-    ));
+    setSelectedAspectRatio(current => aspectRatios.includes(current) ? current : aspectRatios[0] || '');
   };
 
   const handleImageModelChange = (model) => {
-    const modelConfig = isVideoModel(model)
-      ? getVideoModelConfig(model)
-      : getImageModelConfig(model);
-    const aspectRatios = modelConfig.aspectRatios || OPENAI_ASPECT_RATIOS;
-    setSelectedModel(model);
-    setSelectedAspectRatio(current => (
-      aspectRatios.includes(current)
-        ? current
-        : aspectRatios.includes(DEFAULT_WORKSPACE_ASPECT_RATIO)
-          ? DEFAULT_WORKSPACE_ASPECT_RATIO
-          : aspectRatios[0]
-    ));
+    const nextModel = canonicalWorkspaceModelId(model);
+    const modelConfig = isVideoModel(nextModel)
+      ? videoModelOptions.find(option => option.value === nextModel)
+      : getImageModelConfig(nextModel);
+    if (isVideoModel(nextModel) && modelConfig?.available === false) {
+      setNotice(w('system.videoModelUnavailable'));
+      return;
+    }
+    const aspectRatios = isVideoModel(nextModel)
+      ? modelConfig?.aspectRatios || []
+      : modelConfig?.aspectRatios || OPENAI_ASPECT_RATIOS;
+    setSelectedModel(nextModel);
+    setSelectedAspectRatio(current => aspectRatios.includes(current) ? current : aspectRatios[0] || '');
+  };
+
+  const reportGenerationError = (error, fallbackMessage) => {
+    const message = String(error?.message || fallbackMessage);
+    setGenerationError({
+      message,
+      insufficientCredits: error?.status === 402 || /积分不足|insufficient credits/i.test(message),
+    });
   };
 
   const handleGenerateReferenceImage = async (request) => {
@@ -2928,12 +5259,15 @@ export default function Workspace() {
       return;
     }
 
+    setGenerationError(null);
     setGeneratingReferenceAssetIds(current => [...new Set([...current, request.asset.id])]);
     setNotice(w('notice.submittedReference', {
       type: getReferenceAssetTypeLabel(request.asset.type),
       name: request.asset.name,
     }));
     try {
+      const promptReference = getPromptReferenceImages(request.prompt)[0] || null;
+      const referenceImageUrl = promptReference?.src || promptReference?.imageUrl || '';
       const response = await api.createGenJob({
         model: selectedModel,
         size: getWorkspaceImageSize(selectedImageModelConfig, request.asset.aspectRatio),
@@ -2946,7 +5280,7 @@ export default function Workspace() {
           forceNew: true,
           ...(activeConversationId ? { conversationId: activeConversationId } : {}),
         },
-        mode: 'text',
+        mode: referenceImageUrl ? 'edit' : 'text',
         prompt: request.prompt,
         negativePrompt: request.asset.negativePrompt,
         category: request.asset.type === 'character'
@@ -2954,6 +5288,10 @@ export default function Workspace() {
           : request.asset.type === 'prop'
             ? 'Ecommerce'
             : 'Architecture',
+        ...(referenceImageUrl ? {
+          referenceImageUrl,
+          editStrength: 0.6,
+        } : {}),
         sourceChannel: 'workspace-reference',
       });
       const job = response?.job || response;
@@ -2973,6 +5311,9 @@ export default function Workspace() {
       if (error.status === 401) {
         navigate('/auth', { state: { from: '/workspace' } });
       } else {
+        reportGenerationError(error, w('notice.referenceFailed', {
+          type: getReferenceAssetTypeLabel(request.asset.type),
+        }));
         setNotice(error.message || w('notice.referenceFailed', {
           type: getReferenceAssetTypeLabel(request.asset.type),
         }));
@@ -2983,94 +5324,90 @@ export default function Workspace() {
     }
   };
 
-  const handleGenerateShotImage = async (request) => {
-    if (!request.prompt || request.status !== 'ready') return;
-    if (selectedVideoModel) {
-      setNotice(w('notice.imageModelSelected'));
-      return false;
-    }
-    if (!currentUser) {
-      navigate('/auth', { state: { from: '/workspace' } });
-      return;
-    }
-
-    setGeneratingShotIds(current => [...new Set([...current, request.shot.id])]);
-    setNotice(w('notice.submittedShotImage', { scene: request.shot.scene }));
-    try {
-      const reference = request.referenceAssets[0];
-      const response = await api.createGenJob({
-        model: selectedModel,
-        size: getWorkspaceImageSize(selectedImageModelConfig, selectedAspectRatio),
-        quality: 'standard',
-        generationOptions: {
-          aspectRatio: selectedAspectRatio,
-          storyboardShotId: request.shot.id,
-          storyboardId: request.shot.storyboardId,
-          referenceAssetIds: request.referenceAssetRecords.map(asset => asset.id),
-          forceNew: true,
-          ...(activeConversationId ? { conversationId: activeConversationId } : {}),
-        },
-        mode: reference ? 'edit' : 'text',
-        // 镜头图同样需要分镜级画风；镜头 prompt 本身只写剧情。
-        prompt: buildShotVideoPrompt(
-          { ...request.shot, prompt: request.prompt },
-          { style: request.shot.storyboardStyle, kind: 'image' },
-        ),
-        negativePrompt: '',
-        category: 'Generated',
-        ...(reference ? {
-          referenceImageUrl: reference.src || reference.imageUrl || reference.url,
-          editStrength: 0.6,
-        } : {}),
-      });
-      const job = response?.job || response;
-      if (!job?.id) throw new Error(w('notice.shotImageJobIdMissing'));
-      registerGenerationJob({
-        ...job,
-        prompt: request.prompt,
-        shotId: request.shot.id,
-        storyboardShotId: request.shot.id,
-      });
-      setNotice(w('notice.queuedShotImage', { scene: request.shot.scene }));
-      return true;
-    } catch (error) {
-      if (error.status === 401) {
-        navigate('/auth', { state: { from: '/workspace' } });
-      } else {
-        setNotice(error.message || w('notice.shotImageFailed', { scene: request.shot.scene }));
-      }
-      return false;
-    } finally {
-      setGeneratingShotIds(current => current.filter(id => id !== request.shot.id));
-    }
-  };
-
   const handleGenerateShotVideo = async (request) => {
     if (!request.prompt || request.status !== 'ready') return false;
     if (!selectedVideoModel) {
       setNotice(w('notice.videoModelOnly'));
       return false;
     }
+    if (!activeAspectRatio || !activeVideoResolution || !activeVideoDuration) {
+      setNotice(videoCapabilitiesError
+        ? w('system.videoCapabilityError')
+        : w('system.videoDurationUnavailable'));
+      return false;
+    }
     if (!currentUser) {
       navigate('/auth', { state: { from: '/workspace' } });
       return false;
     }
+    setGenerationError(null);
     setGeneratingShotIds(current => [...new Set([...current, request.shot.id])]);
     setNotice(w('notice.submittingShotVideo', { scene: request.shot.scene }));
+    const continuity = getShotContinuity(request.shot);
     try {
+      let continuityTailFrameUrl = continuity.enabled ? continuity.tailFrameUrl : '';
+      let continuityBinding = continuity.enabled ? continuity.tailFrameBinding : null;
+      if (continuity.enabled && continuity.previousVideoUrl && !continuityTailFrameUrl) {
+        setContinuityPreparingShotId(request.shot.id);
+        setNotice(w('notice.extractingContinuityTail', {
+          scene: continuity.previousShot?.scene || '',
+        }));
+        const result = await api.extractAgentVideoTailFrame(continuity.previousVideoUrl);
+        if (!result?.url) throw new Error(w('notice.tailFrameUploadFailed'));
+        continuityTailFrameUrl = result.url;
+        continuityBinding = buildStoryboardTailFrameBinding({
+          shot: continuity.previousShot,
+          video: continuity.previousVideo,
+          url: continuityTailFrameUrl,
+          mode: continuity.mode,
+        });
+        const image = {
+          id: `tail-frame-${Date.now()}`,
+          name: continuityBinding?.mention?.replace(/^@/, '') || '',
+          title: continuity.previousVideo?.title || w('asset.imageNameFallback'),
+          meta: w('asset.sourceTailFrame'),
+          sourceType: 'tailFrame',
+          sourceShotId: continuity.previousShot?.id || '',
+          sourceShotScene: continuity.previousShot?.scene || '',
+          sourceVideoId: continuity.previousVideo?.id || '',
+          sourceVideoUrl: continuity.previousVideoUrl,
+          mention: continuityBinding?.mention || '',
+          role: continuityBinding?.role || '',
+          mode: continuityBinding?.mode || continuity.mode,
+          src: result.url,
+          imageUrl: result.url,
+        };
+        setUploadedImages(current => [
+          image,
+          ...current.filter(item => item.sourceVideoUrl !== continuity.previousVideoUrl),
+        ]);
+      }
+      const continuityMention = continuityBinding?.mention || '';
+      const generationPrompt = buildShotVideoPrompt(
+        { ...request.shot, prompt: request.prompt },
+        {
+          style: request.shot.storyboardStyle,
+          continuityMention,
+          continuityMode: continuity.mode,
+        },
+      );
+      const referenceImageUrls = [...new Set([
+        continuityTailFrameUrl,
+        ...request.referenceAssets
+          .map(image => image.src || image.imageUrl || image.url)
+          .filter(Boolean),
+      ])].filter(Boolean);
       const response = await api.createAgentVideo({
         model: selectedModel,
-        // 镜头只存剧情，画风由分镜级 style 统一注入；这里把两者拼起来，
-        // 同时补上动作和台词，避免只用静态构图去生成导致定格画面。
-        prompt: buildShotVideoPrompt(
-          { ...request.shot, prompt: request.prompt },
-          { style: request.shot.storyboardStyle },
-        ),
-        aspectRatio: selectedAspectRatio,
+        // 分镜表只保存剧情 prompt；真正生成时才装配顶层画风、动作和对白。
+        prompt: generationPrompt,
+        aspectRatio: activeAspectRatio,
         duration: activeVideoDuration,
         resolution: activeVideoResolution,
-        referenceImageUrls: request.referenceAssets
-          .map(image => image.src || image.imageUrl || image.url)
+        referenceImageUrls,
+        referenceImageBindings: continuityBinding ? [continuityBinding] : [],
+        referenceVideoUrls: getPromptReferenceVideos(request.prompt)
+          .map(video => video.src || video.videoUrl || video.url)
           .filter(Boolean),
       });
       const videoJob = response?.videoJob;
@@ -3082,36 +5419,62 @@ export default function Workspace() {
           shotId: request.shot.id,
           title: `${w('asset.shot', { scene: request.shot.scene })} · ${request.shot.title}`,
           label: `${w('asset.shot', { scene: request.shot.scene })} · ${request.shot.title}`,
-          meta: w('status.queued'),
+          meta: getQueueStatusLabel(videoJob.status || 'queued'),
           src: '',
           pending: true,
+          prompt: generationPrompt,
           status: videoJob.status || 'queued',
           videoJobId: videoJob.id,
-          prompt: request.prompt,
           model: selectedModel,
           duration: activeVideoDuration,
           error: '',
           createdAt: new Date().toISOString(),
+          ...(continuityTailFrameUrl && continuity.previousShot ? {
+            continuity: {
+              sourceShotId: continuity.previousShot.id,
+              tailFrameUrl: continuityTailFrameUrl,
+              mention: continuityMention,
+              mode: continuityBinding?.mode || continuity.mode,
+              binding: continuityBinding,
+            },
+          } : {}),
         },
         ...current.filter(output => output?.videoJobId !== videoJob.id),
       ]);
+      if (continuityTailFrameUrl && continuity.previousShot) {
+        setStoryboardShots(current => current.map(shot => (
+          shot.id === request.shot.id
+            ? {
+              ...shot,
+              continuitySourceShotId: continuity.previousShot.id,
+              continuityTailFrameUrl,
+              continuityTailFrameMention: continuityMention,
+              continuityTailFrameMode: continuityBinding?.mode || continuity.mode,
+            }
+            : shot
+        )));
+      }
       setNotice(w('notice.queuedShotVideo', { scene: request.shot.scene }));
       return true;
     } catch (error) {
       if (error.status === 401) {
         navigate('/auth', { state: { from: '/workspace' } });
       } else {
+        reportGenerationError(error, w('notice.shotVideoFailed', { scene: request.shot.scene }));
         setNotice(error.message || w('notice.shotVideoFailed', { scene: request.shot.scene }));
       }
       return false;
     } finally {
+      setContinuityPreparingShotId(current => current === request.shot.id ? null : current);
       setGeneratingShotIds(current => current.filter(id => id !== request.shot.id));
     }
   };
 
   const selectVideo = (video) => {
     const isSelected = selectedVideo === video.id;
+    switchToVideoModel();
     setEditorSelection({ type: 'video', id: video.id });
+    setEditorGenerationKind('video');
     setEditorTool(null);
     setEditorSelectionRect(null);
     setPendingImageEditRequest(null);
@@ -3121,6 +5484,12 @@ export default function Workspace() {
     setNotice(isSelected
       ? w('notice.removedVideo', { title: video.title })
       : w('notice.addedVideo', { title: video.title }));
+  };
+
+  const removeVideoReference = (video) => {
+    if (!video) return;
+    setSelectedVideo(current => current === video.id ? null : current);
+    setNotice(w('notice.removedVideo', { title: video.title }));
   };
 
   const handleNewConversation = () => {
@@ -3143,8 +5512,11 @@ export default function Workspace() {
       agentOutputs: [],
       uploadedImages: [],
       uploadedVideos: [],
+      uploadedFiles: [],
+      agentFileIds: [],
     });
     dirtyConversationIdsRef.current.add(nextConversation.id);
+    resetChatScroll();
     setConversations(current => [nextConversation, ...current]);
     setActiveConversationId(nextConversation.id);
     setMessages([]);
@@ -3180,6 +5552,7 @@ export default function Workspace() {
       setNotice(w('conversation.alreadyRunning'));
       return;
     }
+    resetChatScroll();
     setActiveConversationId(conversation.id);
     setMessages(normalizeStoredMessages(conversation.messages));
     applyConversationWorkspace(conversation.workspace);
@@ -3236,6 +5609,7 @@ export default function Workspace() {
     }
     if (isActive) {
       const nextActive = nextConversations[0];
+      resetChatScroll();
       setActiveConversationId(nextActive.id);
       setMessages(normalizeStoredMessages(nextActive.messages));
       applyConversationWorkspace(nextActive.workspace);
@@ -3313,7 +5687,14 @@ export default function Workspace() {
     setPendingReferenceAssetId(null);
     setPendingImageEditRequest(null);
     setIsEditorPromptOpen(false);
-    setEditorPrompt(activeEditorShot?.prompt || '');
+    setEditorGenerationKind(activeEditorImage ? 'image' : activeEditorVideo ? 'video' : null);
+    setEditorPrompt(
+      activeEditorImage
+        ? activeEditorShot?.imagePrompt || activeEditorShot?.prompt || ''
+        : activeEditorVideo
+          ? activeEditorShot?.videoPrompt || activeEditorShot?.prompt || ''
+          : activeEditorShot?.prompt || '',
+    );
     if (wasImageEdit) {
       setEditorTool(null);
       setEditorSelectionRect(null);
@@ -3336,6 +5717,12 @@ export default function Workspace() {
       if (!authReady) setNotice(w('notice.restoringAuth'));
       return;
     }
+    if (pendingGenerationRequest && editorModelKind === 'video' && !activeVideoDuration) {
+      setNotice(videoCapabilitiesError
+        ? w('system.videoCapabilityError')
+        : w('system.videoDurationUnavailable'));
+      return;
+    }
     if (!currentUser) {
       navigate('/auth', { state: { from: '/workspace' } });
       return;
@@ -3349,27 +5736,28 @@ export default function Workspace() {
         setIsEditorPromptOpen(false);
         setEditorTool(null);
         setEditorSelectionRect(null);
+        setEditorDeskMode('queue');
       }
       return;
     }
 
-    if (pendingGenerationRequest?.status === 'ready') {
+    if (pendingGenerationRequest) {
       const generationRequest = {
         ...pendingGenerationRequest,
         prompt: text,
+        status: 'ready',
       };
-      setStoryboardShots(current => current.map(shot => (
-        shot.id === generationRequest.shot.id
-          ? { ...shot, prompt: text, description: text.slice(0, 72) }
-          : shot
-      )));
-      const submitted = selectedVideoModel
-        ? await handleGenerateShotVideo(generationRequest)
-        : await handleGenerateShotImage(generationRequest);
+      const submitted = await handleGenerateShotVideo(generationRequest);
       if (submitted) {
+        setStoryboardShots(current => current.map(shot => (
+          shot.id === generationRequest.shot.id
+            ? { ...shot, prompt: text, description: text.slice(0, 72) }
+            : shot
+        )));
         setEditorPrompt('');
         setPendingGenerationShotId(null);
         setIsEditorPromptOpen(false);
+        setEditorDeskMode('queue');
       }
       return;
     }
@@ -3387,11 +5775,16 @@ export default function Workspace() {
         setEditorPrompt('');
         setPendingReferenceAssetId(null);
         setIsEditorPromptOpen(false);
+        setEditorDeskMode('queue');
       }
     }
   };
 
   const handleSend = async () => {
+    if (isUploadingFile) {
+      setNotice(w('notice.filesStillUploading'));
+      return;
+    }
     const text = promptRef.current.trim();
     if (!text) return;
     if (agentRunControllerRef.current?.controller && !agentRunControllerRef.current.controller.signal.aborted) {
@@ -3415,7 +5808,16 @@ export default function Workspace() {
   };
 
   // 智能助手对话主路径：从 handleSend 抽出，供意图逃逸复用。
-  const runAgentConversation = async (text) => {
+  const runAgentConversation = async (text, {
+    historyOverride = null,
+    resumeRunId = '',
+    existingAssistantId = '',
+    promptReferenceImageIds = null,
+  } = {}) => {
+    if (isUploadingFile) {
+      setNotice(w('notice.filesStillUploading'));
+      return;
+    }
     if (agentRunControllerRef.current?.controller && !agentRunControllerRef.current.controller.signal.aborted) {
       setNotice(w('conversation.alreadyRunning'));
       return;
@@ -3432,14 +5834,43 @@ export default function Workspace() {
       navigate('/auth', { state: { from: '/workspace' } });
       return;
     }
-    const requestId = globalThis.crypto?.randomUUID?.()
-      || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const isResuming = Boolean(resumeRunId && existingAssistantId);
+    const requestId = isResuming
+      ? String(resumeRunId)
+      : globalThis.crypto?.randomUUID?.()
+        || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const userMessageId = `message-user-${requestId}`;
-    const assistantMessageId = `message-agent-${requestId}`;
+    const assistantMessageId = isResuming
+      ? existingAssistantId
+      : `message-agent-${requestId}`;
+    const existingAssistantMessage = isResuming
+      ? messages.find(message => message.id === existingAssistantId)
+      : null;
+    // 恢复执行是一次新的前端运行周期，不能把中断期间计入本次用时。
+    const runStartedAt = Date.now();
+    const previousSteps = Array.isArray(existingAssistantMessage?.steps)
+      ? existingAssistantMessage.steps
+      : [];
+    let currentRunEvents = Array.isArray(existingAssistantMessage?.runEvents)
+      ? existingAssistantMessage.runEvents
+        .map((event, index) => normalizeAgentRunEvent(event, index))
+        .filter(Boolean)
+      : [];
+    let currentRunId = isResuming ? String(resumeRunId) : '';
     const agentController = new AbortController();
     agentRunControllerRef.current = { id: assistantMessageId, controller: agentController };
     // 上下文自动 compact：按字符预算裁剪历史，只保留最近且总量受限的对话内容。
-    const history = buildAgentHistory(messages);
+    const history = buildAgentHistory(Array.isArray(historyOverride) ? historyOverride : messages);
+    const resolvedPromptReferenceImages = (
+      Array.isArray(promptReferenceImageIds)
+        ? promptReferenceImageIds
+          .map(id => imageAssets.find(image => image.id === id))
+          .filter(Boolean)
+        : getPromptReferenceImages(text)
+    ).filter((image, index, list) => list.findIndex(item => item.id === image.id) === index);
+    const resolvedPromptReferenceImageIds = Array.isArray(promptReferenceImageIds)
+      ? [...new Set(promptReferenceImageIds.map(value => String(value || '').trim()).filter(Boolean))]
+      : resolvedPromptReferenceImages.map(image => image.id);
     const userMessage = {
       id: userMessageId,
       role: 'user',
@@ -3452,44 +5883,95 @@ export default function Workspace() {
     const pendingMessage = {
       id: assistantMessageId,
       role: 'assistant',
-      text: runningSummary,
+      runId: currentRunId,
+      taskSummary: String(existingAssistantMessage?.taskSummary || '').trim(),
+      text: isResuming ? w('conversation.resumeStarting') : runningSummary,
       time: w('status.justNow'),
       status: 'running',
-      startedAt: Date.now(),
-      steps: [],
+      startedAt: runStartedAt,
+      endedAt: null,
+      textKind: 'agent_status',
+      runPhase: 'connecting',
+      runStatusText: isResuming
+        ? w('conversation.resumeStarting')
+        : w('conversation.activityPreparing'),
+      steps: previousSteps,
+      runEvents: currentRunEvents,
     };
 
     // 先把消息画出来，再让智能助手开始跑，避免长任务期间聊天区像没反应。
-    setMessages(current => [...current, userMessage, pendingMessage]);
+    setMessages(current => (
+      isResuming
+        ? current.map(message => message.id === assistantMessageId
+          ? { ...message, ...pendingMessage, interrupted: false }
+          : message)
+        : [...current, userMessage, pendingMessage]
+    ));
     setPrompt('');
-    setNotice(w('notice.sentToAgent'));
+    setNotice(w(isResuming ? 'conversation.resumeStarting' : 'notice.sentToAgent'));
 
     await new Promise(resolve => window.requestAnimationFrame(resolve));
 
     try {
-      const response = await api.runAgentStream({
+      const response = await api.runAgentStream(isResuming ? {
+        context: {
+          allowGeneration: generationPermission,
+          allowBash: bashPermission,
+        },
+      } : {
         agentId: DEFAULT_AGENT_ID,
         prompt: text,
         maxSteps: 10000,
         history,
         context: {
           ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+          workspaceId: activeConversationId || 'default',
           taskId: requestId,
           imageModel: selectedImageModel,
           imageAspectRatio: selectedAspectRatio,
           videoModel: selectedVideoModel ? selectedModel : videoCapabilities?.model || DEFAULT_VIDEO_MODEL,
-          videoAspectRatio: selectedAspectRatio,
+          videoAspectRatio: activeAspectRatio,
           videoResolution: activeVideoResolution,
           videoDuration: activeVideoDuration,
+          allowGeneration: generationPermission,
+          allowBash: bashPermission,
           activeShot,
           activeShotId,
-          clipImageIds: selectedImages,
+          // Agent 只读取提示词里显式 @ 的图片；实际生成由编辑器负责。
+          clipImageIds: resolvedPromptReferenceImageIds,
+          promptReferenceImageIds: resolvedPromptReferenceImageIds,
+          promptReferenceImages: resolvedPromptReferenceImages.map(image => ({
+            id: image.id,
+            title: image.title,
+            mention: image.mention,
+            role: image.role,
+            mode: image.mode,
+            sourceShotId: image.sourceShotId,
+            sourceShotScene: image.sourceShotScene,
+            sourceVideoId: image.sourceVideoId,
+            sourceVideoUrl: image.sourceVideoUrl,
+            url: image.src || image.imageUrl,
+          })).filter(image => image.url),
+          promptReferenceImageUrls: resolvedPromptReferenceImages
+            .map(image => image.src || image.imageUrl)
+            .filter(Boolean),
+          promptReferenceVideos: getPromptReferenceVideos(text).map(video => ({
+            id: video.id,
+            title: video.title || video.name || video.label,
+            url: video.src || video.videoUrl || video.url,
+          })).filter(video => video.url),
+          promptReferenceVideoIds: getPromptReferenceVideos(text)
+            .map(video => video.id)
+            .filter(Boolean),
+          promptReferenceVideoUrls: getPromptReferenceVideos(text)
+            .map(video => video.src || video.videoUrl || video.url)
+            .filter(Boolean),
           images: imageAssets.map(image => ({
             id: image.id,
             title: image.title,
             meta: image.meta,
             category: image.category,
-            src: image.src,
+            src: image.src || image.imageUrl,
           })),
           referenceAssets: referenceAssets.map(asset => ({
             id: asset.id,
@@ -3508,40 +5990,106 @@ export default function Workspace() {
             meta: video.meta,
             src: video.src,
           })),
+          files: agentFiles.map(file => ({
+            id: file.id,
+            name: file.name || file.title,
+            title: file.title || file.name,
+            path: file.relativePath || file.path || file.name || file.title,
+            relativePath: file.relativePath || file.path || file.name || file.title,
+            directory: file.directory || '',
+            workspaceId: file.workspaceId || activeConversationId || 'default',
+            workspaceRoot: file.workspaceRoot || '',
+            mimeType: file.mimeType || file.type,
+            size: file.size,
+            url: file.src || file.url,
+            textContent: file.textContent || '',
+            readStatus: file.readStatus,
+            readError: file.readError,
+            version: file.version,
+            sourceFileId: file.sourceFileId,
+          })),
+          agentFileIds: agentFileIds.filter(id => agentFiles.some(file => file.id === id)),
           storyboardShots,
-          video: activeVideo
-            ? { id: activeVideo.id, title: activeVideo.title, src: activeVideo.src }
-            : null,
         },
       }, {
+        onRunId: (runId) => {
+          if (!runId) return;
+          currentRunId = String(runId);
+          setMessages(current => current.map(message => (
+            message.id === assistantMessageId
+              ? { ...message, runId: currentRunId }
+              : message
+          )));
+        },
         onText: (event) => {
           const text = String(event?.text || '');
           if (!text) return;
           setMessages(current => current.map(message => (
             message.id === assistantMessageId && message.status === 'running'
-              ? { ...message, text, textKind: 'assistant_text' }
+              ? {
+                ...message,
+                text,
+                textKind: 'assistant_text',
+                runPhase: 'responding',
+                ...(message.taskSummary || currentRunEvents.length > 0
+                  ? {}
+                  : { taskSummary: text }),
+              }
               : message
           )));
         },
         onStep: (event) => {
-          const summary = String(event?.summary || '').trim();
-          if (!summary) return;
-          setMessages(current => current.map(message => (
+          const tool = String(event?.tool || event?.name || event?.toolName || '').trim();
+          if (!tool) return;
+          const summary = String(
+            event?.summary
+              || event?.message
+              || getToolLabel(tool),
+          ).trim();
+          if (tool === 'agent') {
+            setMessages(current => current.map(message => (
+              message.id === assistantMessageId && message.status === 'running'
+                ? {
+                  ...message,
+                  text: summary,
+                  textKind: 'agent_status',
+                  runPhase: 'thinking',
+                  runStatusText: summary || w('conversation.activityThinking'),
+                }
+                : message
+            )));
+            return;
+          }
+          currentRunEvents = appendAgentRunEvent(currentRunEvents, {
+            ...event,
+            tool,
+            summary,
+            recordedAt: Date.now(),
+          });
+          const updateMessages = () => setMessages(current => current.map(message => (
             message.id === assistantMessageId && message.status === 'running'
               ? {
                 ...message,
                 text: summary,
                 textKind: 'agent_status',
+                runPhase: 'tool',
+                runStatusText: summary,
+                runEvents: currentRunEvents,
                 steps: (() => {
                   const nextSteps = [...(message.steps || [])];
                   const nextStep = {
+                    ...event,
                     step: event.step,
-                    tool: event.tool,
+                    tool,
+                    callId: event.callId || event.call_id || event.toolCallId || event.tool_call_id || '',
                     status: event.status,
-                    summary: event.summary,
+                    summary,
                     message: event.message,
+                    recordedAt: Date.now(),
                   };
-                  const existingIndex = nextSteps.findIndex(item => item.step === event.step);
+                  const existingIndex = nextSteps.findIndex(item => (
+                    getAgentStepIdentity(item) === getAgentStepIdentity(nextStep)
+                  ));
                   if (existingIndex >= 0) nextSteps[existingIndex] = { ...nextSteps[existingIndex], ...nextStep };
                   else nextSteps.push(nextStep);
                   return nextSteps;
@@ -3549,14 +6097,33 @@ export default function Workspace() {
               }
               : message
           )));
+          // A tool call and its result can arrive in the same streamed read.
+          // Commit the running row before React batches the terminal update,
+          // otherwise the shimmer is never painted.
+          if (getAgentStepState(event?.status) === 'running') {
+            flushSync(updateMessages);
+          } else {
+            updateMessages();
+          }
+          if (event?.result?.type === 'file_write') {
+            registerAgentFileWrites([event]);
+          }
         },
       }, {
         signal: agentController.signal,
+        ...(isResuming ? { runId: String(resumeRunId) } : {}),
+        ...(isResuming
+          ? { endpoint: `/agent/runs/${encodeURIComponent(resumeRunId)}/resume` }
+          : {}),
       });
       const deleteResult = applyAgentDeleteRequests(getAgentSteps(response));
       const updateResult = applyAgentUpdateRequests(deleteResult.steps);
-      const steps = updateResult.steps;
+      const steps = mergeAgentStepLists(previousSteps, updateResult.steps);
       const runKey = response?.runId || Date.now();
+      const fileWriteSteps = getAgentSteps(response)
+        .filter(step => step?.result?.type === 'file_write');
+      const writtenFileCount = fileWriteSteps.length;
+      registerAgentFileWrites(fileWriteSteps);
       // 智能助手直接提交的图片生成任务（create_image）注册进队列，
       // 由 AppContext 的轮询同步完成任务落库和历史展示。
       getAgentSteps(response).forEach(step => {
@@ -3584,18 +6151,17 @@ export default function Workspace() {
         runId: runKey,
         taskId: runKey,
         startScene: storyboardShots.length + 1,
-        fallbackSrc: activeImageAssets[0]?.src || '',
         referenceAssets: knownReferenceAssets,
-        referenceImages: activeImageAssets.map(image => ({
-          index: activeImageAssets.findIndex(item => item.id === image.id),
+        referenceImages: resolvedPromptReferenceImages.map(image => ({
+          index: resolvedPromptReferenceImages.findIndex(item => item.id === image.id),
           title: image.title,
           meta: image.meta,
           category: image.category,
-          url: image.src,
+          url: image.src || image.imageUrl,
         })),
       });
       if (newShots.length > 0) {
-        setStoryboardShots(current => [...current, ...newShots]);
+        setStoryboardShots(current => mergeStoryboardShotLists(current, newShots));
       }
       if (newReferenceAssets.length > 0) {
         setReferenceAssets(current => mergeReferenceAssets(current, newReferenceAssets));
@@ -3605,6 +6171,23 @@ export default function Workspace() {
           ...newVideoOutputs,
           ...current.filter(output => !newVideoOutputs.some(item => item.id === output.id)),
         ]);
+        if (newVideoOutputs.some(output => output.src) && activeConversationId) {
+          dirtyConversationIdsRef.current.add(activeConversationId);
+          queueConversationSave(activeConversationId, 50);
+        }
+      }
+      try {
+        await syncWorkspaceAgentToCanvas({
+          shots: mergeStoryboardShotLists(storyboardShots, newShots),
+          referenceAssets: knownReferenceAssets,
+          agentOutputs: [
+            ...newVideoOutputs,
+            ...agentOutputs.filter(output => !newVideoOutputs.some(item => item.id === output.id)),
+          ],
+          projectId: searchParams.get('projectId') || '',
+        });
+      } catch (error) {
+        console.error('[Workspace] Agent 结果同步到画布失败:', error);
       }
 
       const baseMessageRaw = String(response?.message || '');
@@ -3647,11 +6230,18 @@ export default function Workspace() {
         message.id === assistantMessageId
           ? {
             ...message,
-            agentLabel: w('agent'),
+            agentLabel: w('conversation.agent'),
+            runId: response?.runId || currentRunId || message.runId,
             text: messageText,
             textKind: 'assistant_text',
             status: response?.ok === false || hasMutationFailure ? 'failed' : 'completed',
+            endedAt: Date.now(),
+            resumable: response?.ok === false && !hasMutationFailure
+              && Boolean(response?.runId || currentRunId || message.runId),
+            interrupted: false,
+            cancelled: false,
             steps,
+            runEvents: currentRunEvents,
           }
           : message
       )));
@@ -3667,6 +6257,8 @@ export default function Workspace() {
             })
             : updateResult.applied.length > 0
               ? w('agentResult.updatedCount', { count: updateResult.applied.length })
+              : writtenFileCount > 0
+                ? w('notice.filesWritten', { count: writtenFileCount })
               : updateResult.noOps.length > 0
                 ? updateResult.noOps.join('；')
         : steps.length > 0
@@ -3675,19 +6267,31 @@ export default function Workspace() {
     } catch (error) {
       const cancelled = agentController.signal.aborted || error?.name === 'AbortError';
       const errorMessage = error.message || w('agentResult.submitFailed');
+      const streamInterrupted = !cancelled
+        && (error?.status >= 500 || /流式响应中断|stream/i.test(String(errorMessage)));
+      const resumable = Boolean(currentRunId || (isResuming ? resumeRunId : ''));
       setMessages(current => current.map(message => (
         message.id === assistantMessageId
           ? {
             ...message,
-            text: cancelled ? w('conversation.cancelled') : errorMessage,
+            runId: currentRunId || message.runId,
+            text: cancelled
+              ? w('conversation.cancelled')
+              : errorMessage,
             textKind: 'assistant_text',
-            status: 'failed',
+            status: cancelled ? 'failed' : streamInterrupted && resumable ? 'interrupted' : 'failed',
+            endedAt: Date.now(),
+            resumable: streamInterrupted && resumable,
+            interrupted: streamInterrupted && resumable,
             cancelled,
+            runEvents: currentRunEvents,
           }
           : message
       )));
       if (cancelled) {
         setNotice(w('conversation.cancelled'));
+      } else if (streamInterrupted && resumable) {
+        setNotice(w('conversation.interruptedDetail'));
       } else if (error.status === 401) {
         navigate('/auth', { state: { from: '/workspace' } });
       } else {
@@ -3699,6 +6303,44 @@ export default function Workspace() {
       }
     }
   };
+  const handleRetryInterruptedMessage = async (message) => {
+    const messageIndex = messages.findIndex(item => item.id === message?.id);
+    if (messageIndex < 0) return;
+    const sourceUserMessage = [...messages.slice(0, messageIndex)]
+      .reverse()
+      .find(item => item.role === 'user' && String(item.text || '').trim());
+    const text = String(sourceUserMessage?.text || '').trim();
+    if (!text) return;
+    if (
+      message.runId
+      && message.resumable === true
+      && ['failed', 'interrupted'].includes(String(message.status || '').trim().toLowerCase())
+    ) {
+      runAgentConversation(text, {
+        resumeRunId: message.runId,
+        existingAssistantId: message.id,
+      });
+      return;
+    }
+    const nextMessages = messages.filter(item => (
+      item.id !== message.id && item.id !== sourceUserMessage?.id
+    ));
+    setMessages(nextMessages);
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    runAgentConversation(text, { historyOverride: nextMessages });
+  };
+
+  const handleDiscardInterruptedMessage = (message) => {
+    const messageIndex = messages.findIndex(item => item.id === message?.id);
+    if (messageIndex < 0) return;
+    const sourceUserMessage = [...messages.slice(0, messageIndex)]
+      .reverse()
+      .find(item => item.role === 'user' && String(item.text || '').trim());
+    setMessages(current => current.filter(item => (
+      item.id !== message.id && item.id !== sourceUserMessage?.id
+    )));
+  };
+
   handleSendRef.current = handleSend;
 
   const handleImageUpload = async (event) => {
@@ -3731,6 +6373,10 @@ export default function Workspace() {
     event.target.value = '';
     if (!file) return;
     setIsUploadingVideo(true);
+    const localPosterPromise = captureVideoPoster(file).catch(error => {
+      console.warn(`[workspace] uploaded video poster unavailable: ${error.message}`);
+      return '';
+    });
     try {
       const result = await api.uploadAsset(file);
       if (!result?.url) throw new Error(w('notice.videoUploadMissingUrl'));
@@ -3742,8 +6388,17 @@ export default function Workspace() {
         src: result.url,
       };
       setUploadedVideos(current => [video, ...current]);
+      localPosterPromise.then(poster => {
+        if (!poster) return;
+        setUploadedVideos(current => current.map(item => (
+          item.id === video.id ? { ...item, poster, thumbnailUrl: poster } : item
+        )));
+      });
+      switchToVideoModel();
       setSelectedVideo(video.id);
       setEditorSelection({ type: 'video', id: video.id });
+      setEditorGenerationKind('video');
+      setPendingImageEditRequest(null);
       setEditorTool(null);
       setEditorSelectionRect(null);
       setNotice(w('notice.videoUploaded', { title: video.title }));
@@ -3752,6 +6407,147 @@ export default function Workspace() {
     } finally {
       setIsUploadingVideo(false);
     }
+  };
+
+  const handleAgentFileUpload = async (event) => {
+    const files = [...(event.target.files || [])];
+    event.target.value = '';
+    if (files.length === 0) return;
+    setIsUploadingFile(true);
+    try {
+      const uploaded = [];
+      const failures = [];
+      for (const file of files) {
+        try {
+          const localPosterPromise = file.type.startsWith('video/')
+            ? captureVideoPoster(file).catch(error => {
+              console.warn(`[workspace] agent video poster unavailable: ${error.message}`);
+              return '';
+            })
+            : null;
+          const result = await api.uploadAsset(file);
+          if (!result?.url) throw new Error(w('notice.fileUploadMissingUrl'));
+          const record = {
+            id: String(result.id || `agent-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
+            title: result.name || file.name,
+            name: result.name || file.name,
+            path: result.relativePath || result.path || result.name || file.name,
+            relativePath: result.relativePath || result.path || result.name || file.name,
+            directory: result.directory || '',
+            workspaceId: result.workspaceId || activeConversationId || 'default',
+            workspaceRoot: result.workspaceRoot || '',
+            mimeType: result.mimeType || file.type || 'application/octet-stream',
+            size: Number(result.size) || file.size || 0,
+            src: result.url,
+            url: result.url,
+            textContent: typeof result.textContent === 'string' ? result.textContent : '',
+            readable: result.readable === true,
+            readStatus: result.readStatus || (result.readable ? 'readable' : 'unreadable'),
+            readError: String(result.readError || ''),
+            version: 1,
+            sourceType: 'uploaded',
+            createdAt: new Date().toISOString(),
+          };
+          uploaded.push(record);
+          setUploadedFiles(current => [record, ...current.filter(item => item.id !== record.id)]);
+          setAgentFileIds(current => [...new Set([record.id, ...current])]);
+          if (record.mimeType.startsWith('image/')) {
+            setUploadedImages(current => [{
+              id: record.id,
+              title: record.title.replace(/\.[^.]+$/, ''),
+              meta: w('asset.sourceUploaded'),
+              sourceType: 'uploaded',
+              src: record.src,
+              imageUrl: record.src,
+            }, ...current]);
+          } else if (record.mimeType.startsWith('video/')) {
+            const video = {
+              id: record.id,
+              title: record.title.replace(/\.[^.]+$/, ''),
+              meta: w('asset.uploadedVideoMeta'),
+              duration: w('asset.videoReference'),
+              src: record.src,
+            };
+            setUploadedVideos(current => [video, ...current]);
+            localPosterPromise?.then(poster => {
+              if (!poster) return;
+              setUploadedVideos(current => current.map(item => (
+                item.id === video.id ? { ...item, poster, thumbnailUrl: poster } : item
+              )));
+            });
+          }
+        } catch (error) {
+          failures.push(`${file.name}: ${error.message || w('notice.fileUploadFailed')}`);
+        }
+      }
+      if (failures.length > 0) {
+        setNotice(uploaded.length > 0
+          ? w('notice.filesUploadedPartial', {
+            count: uploaded.length,
+            failures: failures.join('；'),
+          })
+          : w('notice.filesUploadFailures', { failures: failures.join('；') }));
+      } else {
+        setNotice(w('notice.filesUploaded', { count: uploaded.length }));
+      }
+    } finally {
+      setIsUploadingFile(false);
+    }
+  };
+
+  const removeAgentFile = (file) => {
+    if (!file?.id) return;
+    setAgentFileIds(current => current.filter(id => id !== file.id));
+    setNotice(w('notice.fileRemoved', { title: file.title || file.name }));
+  };
+
+  const registerAgentFileWrites = (steps) => {
+    const writes = steps
+      .map(step => step?.result)
+      .filter(result => result?.type === 'file_write' && result.file)
+      .map(result => result.file);
+    if (writes.length === 0) return 0;
+
+    let registeredCount = 0;
+    for (const file of writes) {
+      const id = String(file.id || '').trim();
+      const url = String(file.url || file.src || '').trim();
+      if (!id) throw new Error(w('notice.fileWriteMissingId'));
+      if (!url) throw new Error(w('notice.fileUploadMissingUrl'));
+      const record = {
+        id,
+        title: file.title || file.name || file.filename,
+        name: file.name || file.filename || file.title,
+        path: file.relativePath || file.path || file.name || file.filename,
+        relativePath: file.relativePath || file.path || file.name || file.filename,
+        directory: String(file.directory || ''),
+        workspaceId: String(file.workspaceId || activeConversationId || 'default'),
+        workspaceRoot: String(file.workspaceRoot || ''),
+        mimeType: file.mimeType || 'text/plain',
+        size: Number(file.size) || 0,
+        src: url,
+        url,
+        textContent: typeof file.textContent === 'string' ? file.textContent : '',
+        readable: file.readable === true || ['readable', 'partial'].includes(file.readStatus),
+        readStatus: file.readStatus || 'readable',
+        readError: String(file.readError || ''),
+        sourceType: 'agent',
+        sourceFileId: String(file.sourceFileId || ''),
+        version: Math.max(1, Number(file.version) || 1),
+        operation: String(file.operation || 'created'),
+        createdAt: file.createdAt || new Date().toISOString(),
+      };
+      if (!registeredAgentFileWritesRef.current.has(id)) {
+        registeredAgentFileWritesRef.current.add(id);
+        registeredCount += 1;
+      }
+      setUploadedFiles(current => [
+        record,
+        ...current.filter(item => item.id !== record.id),
+      ]);
+      setAgentFileIds(current => [...new Set([record.id, ...current])]);
+    }
+    return registeredCount;
   };
 
   const addShot = () => {
@@ -3767,7 +6563,7 @@ export default function Workspace() {
       referenceImageTitle: activeImageAssets[0]?.title || '',
       referenceImageUrl: activeImageAssets[0]?.src || '',
     };
-    setStoryboardShots(current => [...current, nextShot]);
+    setStoryboardShots(current => mergeStoryboardShotLists(current, nextShot));
     setShotDraft({ title: '', prompt: '' });
     setShowShotForm(false);
     selectShot(nextShot);
@@ -3912,6 +6708,7 @@ export default function Workspace() {
       return;
     }
     if (editorTool === 'selection') {
+      switchToImageModel();
       const region = w('editor.selectionRegion', {
         left: Math.round(rect.left),
         top: Math.round(rect.top),
@@ -3940,6 +6737,7 @@ export default function Workspace() {
 
   const prepareImageEdit = (action) => {
     if (!activeEditorImage) return;
+    switchToImageModel();
     const actionPrompts = {
       removeBackground: w('editor.promptRemoveBackground'),
       enhance: w('editor.promptEnhanceImage'),
@@ -3980,22 +6778,32 @@ export default function Workspace() {
       return false;
     }
 
+    setGenerationError(null);
     setIsEditorBusy(true);
     setNotice(w('notice.submittingImageEdit', { label: request.label || w('editor.imageEdit') }));
     try {
+      const promptReference = getPromptReferenceImages(editPrompt)[0] || null;
+      const referenceImageUrl = promptReference?.src
+        || promptReference?.imageUrl
+        || image.src
+        || image.imageUrl;
       const response = await api.createGenJob({
         model: selectedImageModel,
         size: getWorkspaceImageSize(selectedImageModelConfig, selectedAspectRatio),
         quality: 'standard',
         generationOptions: {
           aspectRatio: selectedAspectRatio,
+          ...(activeEditorShot?.id ? {
+            storyboardShotId: activeEditorShot.id,
+            storyboardId: activeEditorShot.storyboardId || '',
+          } : {}),
           ...(activeConversationId ? { conversationId: activeConversationId } : {}),
         },
         mode: 'edit',
         prompt: editPrompt.trim(),
         negativePrompt: '',
         category: 'Generated',
-        referenceImageUrl: image.src || image.imageUrl,
+        referenceImageUrl,
         editStrength: 0.6,
         sourceChannel: `workspace-editor-${request.action || 'edit'}`,
       });
@@ -4006,14 +6814,22 @@ export default function Workspace() {
         prompt: editPrompt.trim(),
         editorAction: request.action || 'edit',
         editorImageId: image.id,
+        ...(activeEditorShot?.id ? {
+          shotId: activeEditorShot.id,
+          storyboardShotId: activeEditorShot.id,
+        } : {}),
         sourceChannel: `workspace-editor-${request.action || 'edit'}`,
       });
       setNotice(w('notice.queuedImageEdit', { label: request.label || w('editor.imageEdit') }));
+      setEditorDeskMode('queue');
       return true;
     } catch (error) {
       if (error.status === 401) {
         navigate('/auth', { state: { from: '/workspace' } });
       } else {
+        reportGenerationError(error, w('notice.imageEditFailed', {
+          label: request.label || w('editor.imageEdit'),
+        }));
         setNotice(error.message || w('notice.imageEditFailed', { label: request.label || w('editor.imageEdit') }));
       }
       return false;
@@ -4104,11 +6920,19 @@ export default function Workspace() {
     try {
       const result = await api.extractAgentVideoTailFrame(activeEditorVideo.src);
       if (!result?.url) throw new Error(w('notice.tailFrameUploadFailed'));
+      const tailFrameMention = activeEditorShot?.id
+        ? `@${getStoryboardTailFrameAlias(activeEditorShot)}`
+        : '';
       const image = {
         id: `upload-image-${Date.now()}`,
+        ...(tailFrameMention ? { name: tailFrameMention.replace(/^@/, ''), mention: tailFrameMention } : {}),
         title: activeEditorVideo.title || w('asset.imageNameFallback'),
         meta: w('asset.sourceTailFrame'),
         sourceType: 'tailFrame',
+        sourceShotId: activeEditorShot?.id || '',
+        sourceShotScene: activeEditorShot?.scene || '',
+        sourceVideoId: activeEditorVideo.id || '',
+        sourceVideoUrl: activeEditorVideo.src,
         src: result.url,
         imageUrl: result.url,
       };
@@ -4141,7 +6965,7 @@ export default function Workspace() {
     : pendingGenerationRequest
       ? {
           kind: 'shot',
-          label: `${w('chat.shotMode', { scene: pendingGenerationRequest.shot.scene })} · ${selectedVideoModel ? w('chat.videoGeneration') : w('chat.imageGeneration')}`,
+          label: `${w('chat.shotMode', { scene: pendingGenerationRequest.shot.scene })} · ${editorModelKind === 'video' ? w('chat.videoGeneration') : w('chat.imageGeneration')}`,
           prompt: pendingGenerationRequest.prompt,
         }
       : pendingReferenceImageRequest
@@ -4153,49 +6977,39 @@ export default function Workspace() {
         : activeEditorShot?.prompt
           ? {
               kind: 'shot',
-              label: `${w('chat.shotMode', { scene: activeEditorShot.scene })} · ${selectedVideoModel ? w('chat.videoGeneration') : w('chat.imageGeneration')}`,
-              prompt: activeEditorShot.prompt,
+              label: `${w('chat.shotMode', { scene: activeEditorShot.scene })} · ${editorModelKind === 'video' ? w('chat.videoGeneration') : w('chat.imageGeneration')}`,
+              prompt: editorModelKind === 'image'
+                ? activeEditorShot.imagePrompt || activeEditorShot.prompt
+                : activeEditorShot.videoPrompt || activeEditorShot.prompt,
             }
           : null;
-
-  const openActiveEditorPrompt = () => {
-    if (pendingImageEditRequest) {
-      setIsEditorPromptOpen(true);
-      return;
-    }
-    if (pendingGenerationRequest) {
-      setEditorPrompt(pendingGenerationRequest.prompt || '');
-      setIsEditorPromptOpen(true);
-      return;
-    }
-    if (pendingReferenceImageRequest) {
-      openEditorPromptForReference(pendingReferenceImageRequest.asset);
-      return;
-    }
-    openEditorPromptForShot(activeEditorShot);
-  };
 
   useEffect(() => {
     if (!isEditorPromptOpen) return undefined;
     const frame = window.requestAnimationFrame(() => {
-      editorPromptInputRef.current?.focus();
-      editorPromptInputRef.current?.select();
+      const input = editorPromptInputRef.current;
+      input?.focus();
+      input?.select?.();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [isEditorPromptOpen]);
 
   const generationSettingsProps = {
     translate: w,
+    modelKind: editorModelKind,
     selectedVideoModel,
     selectedModelOption,
-    selectedModel,
+    selectedModelId,
     videoModelOptions,
     availableAspectRatios,
-    selectedAspectRatio,
+    selectedAspectRatio: activeAspectRatio,
     availableVideoResolutions,
     activeVideoResolution,
     selectedVideoDuration: activeVideoDuration,
     availableVideoDurations,
+    videoDurationUnavailable: videoCapabilitiesError
+      ? w('system.videoCapabilityError')
+      : w('system.videoDurationUnavailable'),
     openComposerMenu,
     setOpenComposerMenu,
     handleImageModelChange,
@@ -4203,33 +7017,108 @@ export default function Workspace() {
     setSelectedVideoResolution,
     setSelectedVideoDuration,
   };
+  const displayedMessages = isPublicShareReplay ? publicReplayMessages : messages;
 
-  const editorPromptPanel = editorPromptContext ? (
+  const editorMentionReferences = useMemo(() => {
+    const shotNodes = storyboardShots.map((shot, index) => ({
+      id: `workspace-shot-${shot.id || index}`,
+      type: 'shotNode',
+      data: {
+        type: 'shotNode',
+        shotId: shot.id || `shot-${index + 1}`,
+          title: shot.title || `镜头 ${shot.scene || String(index + 1).padStart(2, '0')}`,
+        label: shot.title || shot.scene || `镜头 ${index + 1}`,
+        prompt: shot.prompt || shot.description || '',
+        imageUrl: shot.imageUrl || shot.storyboardUrl || shot.referenceImageUrl || '',
+        src: shot.imageUrl || shot.storyboardUrl || shot.referenceImageUrl || '',
+      },
+    }));
+    const mentionAssets = [
+      ...referenceAssets,
+      ...imageAssets.map(asset => ({ ...asset, type: 'image' })),
+      ...videoAssets.map(asset => ({ ...asset, type: 'video' })),
+    ].map((asset, index) => ({
+      ...asset,
+      id: asset.id || `workspace-asset-${index + 1}`,
+      type: asset.type || 'image',
+      name: asset.name
+        || (asset.mention ? asset.mention.replace(/^@/, '') : '')
+        || asset.title
+        || `素材 ${index + 1}`,
+      url: asset.url || asset.src || asset.imageUrl || '',
+    }));
+    return buildMentionReferences({
+      canvasNodes: shotNodes,
+      assets: mentionAssets,
+      project: null,
+    });
+  }, [imageAssets, referenceAssets, storyboardShots, videoAssets]);
+
+  const resolveEditorPromptMention = useCallback((mentionName) => {
+    const resolved = resolvePromptMention(mentionName);
+    if (resolved.asset || resolved.image) return resolved;
+    const reference = editorMentionReferences.find(candidate => (
+      [candidate.token, ...(candidate.legacyTokens || []), `@${candidate.alias}`]
+        .filter(Boolean)
+        .some(token => token === mentionName)
+    ));
+    if (!reference) return {};
+    return {
+      asset: {
+        id: reference.id,
+        name: reference.alias,
+        title: reference.label,
+        src: reference.thumbnailUrl,
+        url: reference.url,
+        thumbnailUrl: reference.thumbnailUrl,
+      },
+    };
+  }, [editorMentionReferences, resolvePromptMention]);
+
+  const editorPromptPanel = !replayOpen && editorPromptContext && isEditorPromptOpen ? (
     <EditorGenerationPrompt
-      context={editorPromptContext}
-      isOpen={isEditorPromptOpen}
       composerRef={generationComposerRef}
       prompt={editorPrompt}
+      activeImageAssets={activeImageAssets}
+      activeVideo={activeVideo}
+      referenceAssets={referenceAssets}
+      imageAssets={imageAssets}
+      mentionReferences={editorMentionReferences}
+      resolveMention={resolveEditorPromptMention}
       inputRef={editorPromptInputRef}
       isEnhancing={isEnhancing}
-      canSubmit={Boolean(editorPrompt.trim()) && (
-        Boolean(pendingImageEditRequest)
-        || pendingGenerationRequest?.status === 'ready'
-        || pendingReferenceImageRequest?.status === 'ready'
-      )}
-      onOpen={openActiveEditorPrompt}
+      canSubmit={Boolean(editorPrompt.trim())
+        && !continuityPreparingShotId
+        && (!pendingGenerationRequest
+          || editorModelKind !== 'video'
+          || Boolean(activeAspectRatio && activeVideoResolution && activeVideoDuration))
+        && (
+          Boolean(pendingImageEditRequest)
+          || Boolean(pendingGenerationRequest)
+          || pendingReferenceImageRequest?.status === 'ready'
+        )}
       onClose={closeEditorPrompt}
       onPromptChange={setEditorPrompt}
+      onRemoveImage={removeImageReference}
+      onRemoveVideo={removeVideoReference}
       onEnhance={handleEnhanceEditorPrompt}
       onSubmit={handleEditorPromptSubmit}
       onKeyDown={handleEditorPromptKeyDown}
+      generationError={generationError}
+      onDismissGenerationError={() => setGenerationError(null)}
+      translateGlobal={key => currentI18n.t(key)}
       settingsProps={generationSettingsProps}
+      continuity={editorContinuity ? {
+        ...editorContinuity,
+        isPreparing: continuityPreparingShotId === pendingGenerationRequest?.shot?.id,
+      } : null}
+      onToggleContinuity={handleToggleContinuity}
       translate={w}
     />
   ) : null;
 
   return (
-    <div className={`workspace ${compactLayout ? 'workspace--compact' : ''}`}>
+    <div className={`workspace ${compactLayout ? 'workspace--compact' : ''}${chatOnly ? ' workspace--chat-only' : ''}${isPublicShareReplay ? ' workspace--share-replay' : ''}`}>
       <SEO title={w('meta.title')} description={w('meta.description')} />
 
       <header className="workspace__topbar">
@@ -4242,6 +7131,7 @@ export default function Workspace() {
           <span className="workspace__workspace-name">{w('brand')}</span>
           <span className={`workspace__status-dot ${conversationSyncTone}`} title={conversationSyncTitle} />
         </div>
+        <WorkflowNav />
 
         <div className="workspace__topbar-center">
           <span className={`workspace__save-state ${conversationSyncTone}`} title={conversationSyncTitle}>
@@ -4292,6 +7182,9 @@ export default function Workspace() {
           </button>
           <Link className="workspace__studio-link" to="/video-studio" title={w('topbar.videoStudio')}>
             <Film size={14} /> {w('topbar.videoStudio')}
+          </Link>
+          <Link className="workspace__studio-link" to="/workspace/canvas" title="打开画布">
+            <Frame size={14} /> 画布
           </Link>
           <Link className="workspace__back-link" to="/">{w('topbar.backToGallery')}</Link>
           <button
@@ -4415,7 +7308,7 @@ export default function Workspace() {
         </div>
       </header>
 
-      <main className="workspace__body">
+      <main className="workspace__body" inert={replayOpen || undefined}>
         <section className="workspace-panel workspace-panel--chat">
           <PanelHeader
             icon={<SketchIcon name="chat" />}
@@ -4469,107 +7362,293 @@ export default function Workspace() {
                 </div>
               </div>
             )}
-            <div className="chat__scroll" ref={chatScrollRef}>
-              <div className="chat__messages">
-                {messages.length === 0 ? (
+            <div className="chat__scroll" ref={chatScrollRef} onScroll={handleChatScroll}>
+                  <div className="chat__messages">
+                {displayedMessages.length === 0 ? (
                   <div className="chat__empty">
                     <SketchIcon name="spark" size={19} />
                     <p>{w('conversation.empty')}</p>
                   </div>
-                ) : messages.map(message => {
+                ) : displayedMessages.map(message => {
                   const isAssistant = message.role === 'assistant';
+                  const displayStatus = getAssistantDisplayStatus(message);
+                  const hasToolActivity = isAssistant && [
+                    ...(Array.isArray(message.steps) ? message.steps : []),
+                    ...(Array.isArray(message.runEvents) ? message.runEvents : []),
+                  ].some(isRenderableAgentToolStep);
+                  const hasLiveAgentStatus = isAssistant
+                    && displayStatus === 'running'
+                    && ['connecting', 'thinking'].includes(message.runPhase)
+                    && String(message.runStatusText || '').trim();
                   const isStreamingAssistantText = isAssistant
-                    && message.status === 'running'
+                    && displayStatus === 'running'
                     && message.textKind === 'assistant_text';
-                  const shouldRenderMarkdown = isAssistant
-                    && (message.status !== 'running' || isStreamingAssistantText);
+                  const hasAssistantAnswer = isAssistant
+                    && (
+                      message.textKind === 'assistant_text'
+                      || (!message.textKind && displayStatus === 'completed')
+                    );
                   const displayMessageText = formatReferenceMentionsForDisplay(
                     message.text,
                     referenceAssets,
                   );
                   return (
-                    <article className={`chat-message ${isAssistant ? 'chat-message--assistant' : 'chat-message--user'} ${message.status === 'running' ? 'is-running' : ''} ${message.status === 'failed' ? 'is-failed' : ''} ${message.cancelled ? 'is-cancelled' : ''}`} key={message.id}>
-                      <div className="chat-message__avatar">{isAssistant ? (message.status === 'running' ? <LoaderCircle size={12} className="is-spinning" /> : <Sparkles size={12} />) : 'A'}</div>
+                    <article
+                      className={`chat-message ${isAssistant ? 'chat-message--assistant' : 'chat-message--user'} ${displayStatus === 'running' ? 'is-running' : ''} ${displayStatus === 'completed' ? 'is-completed' : ''} ${isStreamingAssistantText ? 'is-text-streaming' : ''} ${displayStatus === 'failed' ? 'is-failed' : ''} ${displayStatus === 'interrupted' ? 'is-interrupted' : ''} ${displayStatus === 'cancelled' ? 'is-cancelled' : ''}`}
+                      data-chat-flow-kind={isAssistant ? 'assistant-turn' : 'user-message'}
+                      data-run-status={isAssistant ? displayStatus : undefined}
+                      data-run-id={isAssistant ? message.runId || undefined : undefined}
+                      data-replay-active={
+                        (
+                          isPublicShareReplay
+                            ? message.replayFrameIndex === replayIndex
+                            : replayOpen
+                              && isAssistant
+                              && String(message.runId || '') === String(replayRun?.run?.id || '')
+                        ) ? 'true' : undefined
+                      }
+                      key={message.id}
+                    >
                       <div className="chat-message__body">
-                        <div className="chat-message__meta">{!isAssistant && <strong>{w('chat.you')}</strong>}<span>{message.time}</span></div>
-                        {isAssistant && (
-                          <AgentActivity
-                            steps={message.steps}
-                            messageStatus={message.status}
-                            cancelled={message.cancelled}
-                            translate={w}
-                          />
+                        {hasLiveAgentStatus && !message.publicReplayTool && (
+                          <AgentRunStatus summary={message.runStatusText} />
                         )}
-                        {shouldRenderMarkdown ? (
-                          <MarkdownMessage className={isStreamingAssistantText ? 'is-streaming' : ''}>
-                            {displayMessageText}
-                          </MarkdownMessage>
+                        {hasToolActivity && (
+                          <div className="chat-message__tool-flow" data-chat-flow-kind="tool-stream">
+                            <AgentActivity
+                              steps={message.steps}
+                              events={message.runEvents}
+                              messageStatus={displayStatus}
+                              preserveSteps={message.publicReplayTool === true}
+                              activeStepIdentity={message.publicReplayActiveStepIdentity || ''}
+                              translate={w}
+                            />
+                          </div>
+                        )}
+                        {hasLiveAgentStatus && message.publicReplayTool && (
+                          <AgentRunStatus summary={message.runStatusText} />
+                        )}
+                        {isAssistant ? (
+                          <div className="chat-message__answer-flow" data-chat-flow-kind="assistant-answer">
+                            {displayStatus === 'failed' && message.resumable ? (
+                              <AgentRecovery
+                                translate={w}
+                                state="failed"
+                                detail={message.textKind === 'agent_status' ? '' : displayMessageText}
+                                canResume
+                                onRetry={() => handleRetryInterruptedMessage(message)}
+                                onDiscard={() => handleDiscardInterruptedMessage(message)}
+                              />
+                            ) : message.cancelled ? (
+                              message.publicReplayTool
+                                ? <AgentOutcome message={message} translate={w} />
+                                : null
+                            ) : displayStatus === 'failed'
+                              && !(
+                                Array.isArray(message.steps)
+                                && message.steps.some(step => getAgentStepState(step?.status) === 'failed')
+                              ) ? (
+                                <AgentOutcome message={message} translate={w} />
+                              ) : displayStatus === 'interrupted' ? (
+                                <AgentRecovery
+                                  translate={w}
+                                  detail={message.textKind === 'agent_status' ? '' : displayMessageText}
+                                  canResume={Boolean(message.runId)}
+                                  onRetry={() => handleRetryInterruptedMessage(message)}
+                                  onDiscard={() => handleDiscardInterruptedMessage(message)}
+                                />
+                              ) : hasAssistantAnswer ? (
+                                <MarkdownMessage className={isStreamingAssistantText ? 'is-streaming' : ''}>
+                                  {displayMessageText}
+                                </MarkdownMessage>
+                              ) : null}
+                          </div>
                         ) : (
-                          <p className={message.status === 'running' ? 'chat-message__status' : 'chat-message__plain'}>
-                            {message.status === 'running' ? <span className="chat-message__status-text">{displayMessageText}</span> : displayMessageText}
+                          <p className={displayStatus === 'running' ? 'chat-message__status' : 'chat-message__plain'}>
+                            {displayStatus === 'running' ? <span className="chat-message__status-text">{displayMessageText}</span> : displayMessageText}
                           </p>
+                        )}
+                        {isAssistant && !message.publicReplayTool && (message.runId || (message.status === 'completed' && String(message.text || '').trim())) && (
+                          <footer className="chat-message__footer">
+                            <span>{message.time}</span>
+                            <div className="chat-message__footer-actions">
+                              {message.status === 'completed' && String(message.text || '').trim() && (
+                                <button
+                                  type="button"
+                                  className="chat-message__copy"
+                                  title={w('conversation.copyMessage')}
+                                  aria-label={w('conversation.copyMessage')}
+                                  onClick={() => handleCopyAssistantMessage(message)}
+                                >
+                                  <Copy size={12} />
+                                  <span>{w('conversation.copyMessage')}</span>
+                                </button>
+                              )}
+                              {message.runId && displayStatus !== 'running' && (
+                                <button
+                                  type="button"
+                                  className="chat-message__replay"
+                                  title={w('conversation.replay.open')}
+                                  aria-label={w('conversation.replay.open')}
+                                  onClick={() => openAgentReplay(message.runId)}
+                                >
+                                  <Play size={12} />
+                                  <span>{w('conversation.replay.open')}</span>
+                                </button>
+                              )}
+                            </div>
+                          </footer>
                         )}
                       </div>
                     </article>
                   );
                 })}
               </div>
-
+              {showChatJumpToLatest && autoScrollChat && (
+                <button
+                  type="button"
+                  className="chat__jump-latest"
+                  onClick={jumpChatToLatest}
+                  title={w('conversation.scrollToLatest')}
+                  aria-label={w('conversation.scrollToLatest')}
+                >
+                  <ArrowDown size={13} aria-hidden="true" />
+                  <span>{w('conversation.newMessages')}</span>
+                </button>
+              )}
             </div>
 
             <div className="chat__composer">
-              {(activeImageAssets.length > 0 || activeVideo) && (
-                <div className="chat__composer-context">
+              {workspaceAgentFiles.length > 0 && (
+                <div className="chat__composer-context chat__composer-context--files">
                   <div className="chat__working-set">
-                    {activeImageAssets.length > 0 && (
-                      <div className="chat__clip-list">
-                        {activeImageAssets.map(image => (
-                          <div className="chat-clip" key={image.id} title={image.title}>
-                            <img src={image.src} alt={image.title} />
-                            <button type="button" onClick={() => toggleImage(image)} title={w('chat.removeImage', { title: image.title })} aria-label={w('chat.removeImage', { title: image.title })}><X size={12} /></button>
+                    <div className="chat__clip-list">
+                      {workspaceAgentFiles.map(file => {
+                        const mimeType = String(file.mimeType || '').toLowerCase();
+                        const isImageFile = mimeType.startsWith('image/');
+                        const isVideoFile = mimeType.startsWith('video/');
+                        const readStatus = file.readStatus
+                          || (isImageFile || isVideoFile
+                            ? 'media_only'
+                            : file.textContent
+                              ? 'readable'
+                              : 'unreadable');
+                        const readStatusLabel = {
+                          readable: w('chat.fileStatusReadable'),
+                          partial: w('chat.fileStatusPartial'),
+                          media_only: w('chat.fileStatusMedia'),
+                          unreadable: w('chat.fileStatusUnavailable'),
+                        }[readStatus] || w('chat.fileStatusUnavailable');
+                        const fileTitle = [file.title || file.name, file.readError].filter(Boolean).join(' · ');
+                        return (
+                          <div
+                            className="chat-clip chat-clip--file"
+                            key={file.id}
+                            title={fileTitle}
+                            data-read-status={readStatus}
+                          >
+                            {isImageFile ? (
+                              <img src={file.src} alt={file.title || file.name} />
+                            ) : isVideoFile ? (
+                              <span className="chat-clip__video">
+                                <video src={file.src} muted playsInline preload="none" />
+                                <Play size={11} fill="currentColor" />
+                              </span>
+                            ) : (
+                              <span className="chat-clip__file-icon"><FileText size={15} /></span>
+                            )}
+                            <a
+                              className="chat-clip__file-name"
+                              href={file.src || file.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              download={file.name || file.title}
+                            >
+                              {file.title || file.name}
+                            </a>
+                            {file.size > 0 && <small>{formatFileSize(file.size)}</small>}
+                            {file.version > 1 && <small className="chat-clip__file-version">v{file.version}</small>}
+                            <small className="chat-clip__file-status">{readStatusLabel}</small>
+                            <button
+                              type="button"
+                              onClick={() => removeAgentFile(file)}
+                              title={w('chat.removeFile', { title: file.title || file.name })}
+                              aria-label={w('chat.removeFile', { title: file.title || file.name })}
+                            >
+                              <X size={12} />
+                            </button>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                    {activeVideo && (
-                      <div className="chat-reference" title={activeVideo.title}>
-                        <div className="chat-reference__thumb"><video src={activeVideo.src} poster={activeVideo.poster || activeVideo.thumbnail || activeVideo.thumbnailUrl || undefined} muted playsInline preload="none" /><Play size={11} fill="currentColor" /></div>
-                        <button type="button" onClick={() => selectVideo(activeVideo)} title={w('chat.removeVideo')} aria-label={w('chat.removeVideo')}><X size={13} /></button>
-                      </div>
-                    )}
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
               <div className="chat__prompt-editor">
-                <div
+                <MentionEditor
                   ref={promptInputRef}
                   className="chat__prompt-input"
-                  contentEditable
-                  spellCheck={false}
-                  suppressContentEditableWarning
-                  role="textbox"
-                  aria-multiline="true"
                   aria-label={w('chat.creativePromptAria')}
-                  data-placeholder={w('chat.creativePlaceholder')}
-                  onInput={handlePromptInput}
+                  placeholder={w('chat.creativePlaceholder')}
+                  value={prompt}
+                  referenceAssets={referenceAssets}
+                  imageAssets={imageAssets}
+                  resolveMention={resolvePromptMention}
+                  onChange={setPrompt}
                   onMouseDown={handlePromptInputMouseDown}
                   onClick={handlePromptInputClick}
                   onKeyDown={handlePromptKeyDown}
-                  onPaste={handlePromptPaste}
-                  onCompositionStart={() => { promptComposingRef.current = true; }}
-                  onCompositionEnd={event => {
-                    promptComposingRef.current = false;
-                    handlePromptInput(event);
-                  }}
                 />
               </div>
               <div className="chat__composer-footer">
                 <div className="chat__composer-toolbar">
                   <div className="chat__composer-tools chat__composer-tools--top">
-                    <button type="button" title={w('chat.addFile')} onClick={() => imageInputRef.current?.click()}><Paperclip size={15} /></button>
+                    <input
+                      ref={agentFileInputRef}
+                      className="workspace__hidden-input"
+                      type="file"
+                      accept="*/*"
+                      multiple
+                      onChange={handleAgentFileUpload}
+                    />
+                    <button
+                      type="button"
+                      title={isUploadingFile ? w('chat.uploadingFiles') : w('chat.addFile')}
+                      aria-label={isUploadingFile ? w('chat.uploadingFiles') : w('chat.addFile')}
+                      onClick={() => agentFileInputRef.current?.click()}
+                      disabled={isUploadingFile}
+                    >
+                      <Paperclip size={15} />
+                    </button>
                     <button type="button" title={w('chat.enhancePrompt')} onClick={handleEnhancePrompt} className={isEnhancing ? 'is-loading' : ''}><WandSparkles size={15} /></button>
                     <button type="button" title={w('chat.saveToShot')} onClick={savePromptToShot} disabled={!activeShot || !hasPrompt}><Save size={15} /></button>
-                    {(hasPrompt || activeImageAssets.length > 0 || activeVideo) && (
+                    <button
+                      type="button"
+                      className={`chat__generation-toggle ${generationPermission ? 'is-enabled' : ''}`}
+                      role="switch"
+                      aria-checked={generationPermission}
+                      aria-label={w('chat.generationPermission')}
+                      title={w(generationPermission ? 'chat.disableGenerationPermission' : 'chat.enableGenerationPermission')}
+                      onClick={() => setGenerationPermission(current => !current)}
+                    >
+                      {generationPermission ? <Unlock size={14} aria-hidden="true" /> : <Lock size={14} aria-hidden="true" />}
+                      <span>{w('chat.generationPermission')}</span>
+                      <small>{w(generationPermission ? 'chat.generationPermissionOn' : 'chat.generationPermissionOff')}</small>
+                    </button>
+                    <button
+                      type="button"
+                      className={`chat__generation-toggle ${bashPermission ? 'is-enabled' : ''}`}
+                      role="switch"
+                      aria-checked={bashPermission}
+                      aria-label={w('chat.commandPermission')}
+                      title={w(bashPermission ? 'chat.disableCommandPermission' : 'chat.enableCommandPermission')}
+                      onClick={() => setBashPermission(current => !current)}
+                    >
+                      {bashPermission ? <Terminal size={14} aria-hidden="true" /> : <Command size={14} aria-hidden="true" />}
+                      <span>{w('chat.commandPermission')}</span>
+                      <small>{w(bashPermission ? 'chat.commandPermissionOn' : 'chat.commandPermissionOff')}</small>
+                    </button>
+                    {hasPrompt && (
                       <button
                         className="chat__composer-clear"
                         type="button"
@@ -4587,7 +7666,7 @@ export default function Workspace() {
                   className={`chat__send ${activeAgentRun ? 'is-running' : ''}`}
                   type="button"
                   onClick={activeAgentRun ? handleCancelAgentRun : handleSend}
-                  disabled={!hasPrompt && !activeAgentRun}
+                  disabled={!activeAgentRun && (!hasPrompt || isUploadingFile)}
                   title={activeAgentRun ? w('conversation.stopAgent') : w('chat.sendToAgent')}
                   aria-label={activeAgentRun ? w('conversation.stopAgent') : w('chat.sendToAgent')}
                 >
@@ -4605,14 +7684,44 @@ export default function Workspace() {
             icon={<SketchIcon name="image" />}
             title={w('image.panel')}
             meta={w('image.meta', {
-              pending: referenceImageRequests.filter(item => item.status !== 'completed').length,
-              count: imageAssets.length,
+              pending: replayOpen
+                ? 0
+                : referenceImageRequests.filter(item => item.status !== 'completed').length,
+              count: (displayedImageAssets || imageAssets).length,
             })}
-            action={<button className="workspace-panel__more" type="button" title={w('image.add')} onClick={() => imageInputRef.current?.click()}><Plus size={17} /></button>}
+            action={!replayOpen && <button className="workspace-panel__more" type="button" title={w('image.add')} onClick={() => imageInputRef.current?.click()}><Plus size={17} /></button>}
           />
           <div className="workspace-panel__content">
             <input ref={imageInputRef} className="workspace__hidden-input" type="file" accept="image/*" onChange={handleImageUpload} />
-            {referenceImageRequests.length > 0 && (
+            {replayOpen && displayedReferenceAssets.length > 0 && (
+              <section className="image-queue" aria-label={w('image.listAria')}>
+                <div className="image-queue__header">
+                  <div><span className="image-queue__eyebrow">{w('image.referenceAssets')}</span></div>
+                  <span className="image-queue__count">{displayedReferenceAssets.length}</span>
+                </div>
+                <div className="image-request-list">
+                  {displayedReferenceAssets.map(asset => (
+                    <article className="image-request image-request--ready" key={asset.id || asset.key}>
+                      <div className="image-request__main">
+                        <span className="image-request__media">
+                          <ImagePlus size={18} />
+                          <small>{getReferenceAssetTypeLabel(asset.type)}</small>
+                          <span className="image-request__scene">{getReferenceAssetTypeLabel(asset.type)}</span>
+                        </span>
+                        <span className="image-request__body">
+                          <span className="image-request__meta">
+                            <strong>{asset.name}</strong>
+                            <small>{asset.type}</small>
+                          </span>
+                          <span className="image-request__prompt">{asset.description || asset.prompt}</span>
+                        </span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+            {!replayOpen && referenceImageRequests.length > 0 && (
               <section className="image-queue" aria-label={w('image.listAria')}>
                 <div className="image-queue__header">
                   <div><span className="image-queue__eyebrow">{w('image.referenceAssets')}</span></div>
@@ -4658,10 +7767,12 @@ export default function Workspace() {
                 </div>
               </section>
             )}
-            {imageAssets.length > 0 ? (
+            {(displayedImageAssets || imageAssets).length > 0 ? (
               <div className="asset-grid asset-grid--images">
                 {visibleImageAssets.map(image => {
-                  const isSelected = selectedImages.includes(image.id);
+                  const isSelected = replayOpen
+                    ? replayWorkspaceSnapshot?.selectedImageIds?.includes(image.id)
+                    : selectedImages.includes(image.id);
                   return (
                     <div
                       className={`asset-card ${isSelected ? 'is-selected' : ''} ${locatedImageId === image.id ? 'is-located' : ''}`}
@@ -4670,7 +7781,15 @@ export default function Workspace() {
                     >
                       <button className="asset-card__select" type="button" onClick={() => toggleImage(image)}>
                         <span className="asset-card__media"><img src={image.src} alt={image.title} loading="lazy" decoding="async" /><span className="asset-card__overlay">{isSelected ? <Check size={16} /> : <Plus size={16} />}</span>{isSelected && <span className="asset-card__selected">{w('asset.selected')}</span>}</span>
-                        <span className="asset-card__copy"><strong>{image.title}</strong><small>{image.meta}</small></span>
+                        <span className="asset-card__copy">
+                          <strong>{image.title}</strong>
+                          <small>
+                            {image.meta}
+                            {image.versionCount > 1
+                              ? ` · ${w('image.version', { version: image.version, count: image.versionCount })}`
+                              : ''}
+                          </small>
+                        </span>
                       </button>
                       <button className="asset-card__delete" type="button" title={w('asset.removeImage', { title: image.title })} aria-label={w('asset.removeImage', { title: image.title })} onClick={() => removeImageFromWorkspace(image)}>
                         <Trash2 size={14} />
@@ -4680,43 +7799,57 @@ export default function Workspace() {
                 })}
               </div>
             ) : (
-              <EmptyPanel icon={<SketchIcon name="image" size={22} />} text={w('image.empty')} action={isUploadingImage ? w('image.uploading') : w('image.upload')} onClick={() => imageInputRef.current?.click()} />
+              <EmptyPanel icon={<SketchIcon name="image" size={22} />} text={w('image.empty')} action={replayOpen ? '' : isUploadingImage ? w('image.uploading') : w('image.upload')} onClick={() => imageInputRef.current?.click()} />
             )}
-            {canLoadMoreImages && (
+            {!replayOpen && canLoadMoreImages && (
               <button className="asset-pagination" type="button" onClick={() => setImageVisibleCount(current => Math.min(current + IMAGE_PAGE_SIZE, imageAssets.length))}>
                 <span>{w('image.loadMore')}</span>
                 <ChevronDown size={14} />
               </button>
             )}
-            <button className="panel-add-button" type="button" onClick={() => imageInputRef.current?.click()} disabled={isUploadingImage}><Upload size={14} />{isUploadingImage ? w('image.uploading') : w('image.uploadLocal')}</button>
+            {!replayOpen && <button className="panel-add-button" type="button" onClick={() => imageInputRef.current?.click()} disabled={isUploadingImage}><Upload size={14} />{isUploadingImage ? w('image.uploading') : w('image.uploadLocal')}</button>}
           </div>
         </section>
 
         <section className="workspace-panel workspace-panel--storyboard">
-          <PanelHeader icon={<SketchIcon name="storyboard" />} title={w('storyboard.panel')} meta={w('storyboard.meta', { count: storyboardShots.length })} action={<button className="workspace-panel__more" type="button" title={w('storyboard.add')} onClick={() => setShowShotForm(current => !current)}><Plus size={17} /></button>} />
+          <PanelHeader icon={<SketchIcon name="storyboard" />} title={w('storyboard.panel')} meta={w('storyboard.meta', { count: displayedStoryboardShots.length })} action={!replayOpen && <button className="workspace-panel__more" type="button" title={w('storyboard.add')} onClick={() => setShowShotForm(current => !current)}><Plus size={17} /></button>} />
           <div className="workspace-panel__content">
             <div className="panel-intro"><span>{w('storyboard.selectHint')}</span><span className="panel-intro__hotkey">{w('storyboard.localSaved')}</span></div>
-            {storyboardShots.length > 0 ? (
+            {displayedStoryboardShots.length > 0 ? (
               <div className="storyboard-list">
-                {storyboardShots.map(shot => {
-                  const isActive = activeShotId === shot.id;
-                  const referenceRecords = getShotReferenceAssetRecords(shot);
-                  const generatedVideoUrl = shot.videoUrl || agentOutputs.find(output => (
-                    output?.type === 'video'
-                    && output?.shotId === shot.id
-                    && output?.src
-                  ))?.src || '';
+                {displayedStoryboardShots.map(shot => {
+                  const isActive = replayOpen
+                    ? (replayWorkspaceSnapshot?.activeShotId || displayedStoryboardShots[0]?.id) === shot.id
+                    : activeShotId === shot.id;
+                  const referenceRecords = replayOpen
+                    ? displayedReferenceAssets.filter(asset => (
+                        (shot.referenceAssetIds || []).includes(asset.id)
+                        || (shot.referenceAssetKeys || []).includes(asset.key)
+                      ))
+                    : getShotReferenceAssetRecords(shot);
+                  const latestShotImage = (displayedImageAssets || imageAssets).find(image => (
+                    image.versionGroupKey === `shot:${shot.id}`
+                  ));
+                  const generatedVideoUrl = replayOpen
+                    ? (displayedVideoAssets || []).find(video => video.shotId === shot.id)?.src || ''
+                    : shot.videoUrl || agentOutputs.find(output => (
+                        output?.type === 'video'
+                        && output?.shotId === shot.id
+                        && output?.src
+                      ))?.src || '';
                   return (
                     <div className={`storyboard-card ${isActive ? 'is-active' : ''}`} key={shot.id}>
                       <button className="storyboard-card__select" type="button" onClick={() => selectShot(shot)}>
-                        <span className="storyboard-card__media">{generatedVideoUrl ? <video src={generatedVideoUrl} muted playsInline preload="metadata" /> : shot.src ? <img src={shot.src} alt="" /> : <span className="storyboard-card__blank"><SketchIcon name="storyboard" size={21} /></span>}<span className="storyboard-card__number">{shot.scene}</span></span>
+                        <span className="storyboard-card__media">{generatedVideoUrl ? <video src={generatedVideoUrl} muted playsInline preload="metadata" /> : latestShotImage?.src ? <img src={latestShotImage.src} alt="" /> : <span className="storyboard-card__blank"><SketchIcon name="storyboard" size={21} /></span>}<span className="storyboard-card__number">{shot.scene}</span></span>
                         <span className="storyboard-card__copy">
                           <strong>{shot.title}</strong>
                           <small>{shot.description}</small>
                           {referenceRecords.length > 0 && (
                             <span className="storyboard-card__references" aria-label={w('storyboard.referenceAria')}>
                               {referenceRecords.slice(0, 3).map(reference => {
-                                const image = findCompletedImageForReferenceAsset(reference, imageAssets, generationHistory);
+                                const image = replayOpen
+                                  ? null
+                                  : findCompletedImageForReferenceAsset(reference, imageAssets, generationHistory);
                                 return (
                                 <span
                                   className={`storyboard-card__reference-thumb ${image ? '' : 'is-pending'}`}
@@ -4732,8 +7865,8 @@ export default function Workspace() {
                         </span>
                         {isActive && <span className="storyboard-card__check"><Check size={13} /></span>}
                       </button>
-                      <button className="storyboard-card__generate" type="button" title={w('storyboard.generateTitle', { type: selectedVideoModel ? w('video.panel') : w('image.panel') })} aria-label={w('storyboard.generateAria', { title: shot.title, type: selectedVideoModel ? w('video.panel') : w('image.panel') })} onClick={() => selectShot(shot, { prepareGeneration: true })}>
-                        <Sparkles size={13} />
+                      <button className="storyboard-card__generate" type="button" title={w('storyboard.regenerateTitle', { type: w('video.panel') })} aria-label={w('storyboard.regenerateAria', { title: shot.title, type: w('video.panel') })} onClick={() => selectShot(shot, { prepareGeneration: true })}>
+                        <RotateCw size={13} />
                       </button>
                       <button className="storyboard-card__delete" type="button" title={w('storyboard.deleteTitle', { title: shot.title })} aria-label={w('storyboard.deleteTitle', { title: shot.title })} onClick={() => deleteShot(shot)}>
                         <Trash2 size={14} />
@@ -4742,37 +7875,53 @@ export default function Workspace() {
                   );
                 })}
               </div>
-            ) : <EmptyPanel icon={<SketchIcon name="storyboard" size={22} />} text={w('storyboard.empty')} action={w('storyboard.add')} onClick={() => setShowShotForm(true)} />}
-            {showShotForm && (
+            ) : <EmptyPanel icon={<SketchIcon name="storyboard" size={22} />} text={w('storyboard.empty')} action={replayOpen ? '' : w('storyboard.add')} onClick={() => setShowShotForm(true)} />}
+            {!replayOpen && showShotForm && (
               <div className="shot-form">
                 <input value={shotDraft.title} onChange={event => setShotDraft(current => ({ ...current, title: event.target.value }))} placeholder={w('storyboard.draftTitle')} />
-                <textarea value={shotDraft.prompt} onChange={event => setShotDraft(current => ({ ...current, prompt: event.target.value }))} placeholder={w('storyboard.draftPrompt')} rows={4} />
+                <MentionInput
+                  value={shotDraft.prompt}
+                  onChange={value => setShotDraft(current => ({ ...current, prompt: value }))}
+                  placeholder={w('storyboard.draftPrompt')}
+                  rows={4}
+                  references={editorMentionReferences}
+                />
                 <div className="shot-form__actions"><button type="button" onClick={() => setShowShotForm(false)}>{w('storyboard.cancel')}</button><button type="button" onClick={addShot} disabled={!shotDraft.prompt.trim()}><Check size={13} /> {w('storyboard.save')}</button></div>
               </div>
             )}
-            <button className="panel-add-button" type="button" onClick={() => setShowShotForm(true)}><FilePlus2 size={14} /> {w('storyboard.add')}</button>
+            {!replayOpen && <button className="panel-add-button" type="button" onClick={() => setShowShotForm(true)}><FilePlus2 size={14} /> {w('storyboard.add')}</button>}
           </div>
         </section>
 
         <section className="workspace-panel workspace-panel--videos">
-          <PanelHeader icon={<SketchIcon name="video" />} title={w('video.panel')} meta={w('video.meta', { count: videoAssets.length })} action={<button className="workspace-panel__more" type="button" title={w('video.uploadTitle')} onClick={() => videoInputRef.current?.click()}><Plus size={17} /></button>} />
+          <PanelHeader icon={<SketchIcon name="video" />} title={w('video.panel')} meta={w('video.meta', { count: workspaceVideoAssets.length })} action={!replayOpen && <button className="workspace-panel__more" type="button" title={w('video.uploadTitle')} onClick={() => videoInputRef.current?.click()}><Plus size={17} /></button>} />
           <div className="workspace-panel__content">
             <div className="panel-intro"><span>{w('video.referenceHint')}</span><span className="panel-intro__hotkey">{w('video.realFile')}</span></div>
             <input ref={videoInputRef} className="workspace__hidden-input" type="file" accept="video/*" onChange={handleVideoUpload} />
-            {videoAssets.length > 0 ? (
+            {workspaceVideoAssets.length > 0 ? (
               <div className="video-list">
-                {videoAssets.map(video => {
+                {workspaceVideoAssets.map(video => {
                   const isActive = selectedVideo === video.id;
+                  const videoPosterKey = `${video?.id || ''}:${video?.src || ''}`;
+                  const poster = video.poster || video.thumbnail || video.thumbnailUrl || videoPosters[videoPosterKey];
                   return (
                     <button className={`video-card ${isActive ? 'is-selected' : ''}`} type="button" key={video.id} onClick={() => selectVideo(video)}>
-                      <span className="video-card__media"><video src={video.src} poster={video.poster || video.thumbnail || video.thumbnailUrl || undefined} muted playsInline preload="none" /><span className="video-card__play"><Play size={14} fill="currentColor" /></span>{isActive && <span className="video-card__selected"><Check size={12} /> {w('asset.added')}</span>}</span>
-                      <span className="video-card__copy"><strong>{video.title}</strong><small>{video.meta}</small></span>
+                      <span className="video-card__media">
+                        <video src={video.src} poster={poster || undefined} muted playsInline preload="metadata" />
+                        <span className="video-card__media-shade" aria-hidden="true" />
+                        <span className="video-card__play" aria-hidden="true"><Play size={14} fill="currentColor" /></span>
+                        {isActive && <span className="video-card__selected"><Check size={11} /> {w('asset.added')}</span>}
+                      </span>
+                      <span className="video-card__copy">
+                        <strong title={video.title}>{video.title}</strong>
+                        {video.meta && <small title={video.meta}>{video.meta}</small>}
+                      </span>
                     </button>
                   );
                 })}
               </div>
-            ) : <EmptyPanel icon={<SketchIcon name="video" size={22} />} text={w('video.empty')} action={isUploadingVideo ? w('video.uploading') : w('video.upload')} onClick={() => videoInputRef.current?.click()} />}
-            <button className="panel-add-button" type="button" onClick={() => videoInputRef.current?.click()} disabled={isUploadingVideo}><Upload size={14} />{isUploadingVideo ? w('video.uploading') : w('video.upload')}</button>
+            ) : <EmptyPanel icon={<SketchIcon name="video" size={22} />} text={w('video.empty')} action={replayOpen ? '' : isUploadingVideo ? w('video.uploading') : w('video.upload')} onClick={() => videoInputRef.current?.click()} />}
+            {!replayOpen && <button className="panel-add-button" type="button" onClick={() => videoInputRef.current?.click()} disabled={isUploadingVideo}><Upload size={14} />{isUploadingVideo ? w('video.uploading') : w('video.upload')}</button>}
           </div>
         </section>
 
@@ -4781,7 +7930,7 @@ export default function Workspace() {
             icon={<SketchIcon name="showcase" />}
             title={w('editor.panel')}
             meta={editorDeskMode === 'queue'
-              ? w('editor.activeCount', { count: editorQueueItems.length })
+              ? w('editor.activeCount', { count: visibleEditorQueueItems.length })
               : activeEditorImage
                 ? w('editor.imageEdit')
                 : activeEditorVideo
@@ -4809,7 +7958,7 @@ export default function Workspace() {
                   >
                     <ListTodo size={13} />
                     <span>{w('editor.queueMode')}</span>
-                    {editorQueueItems.length > 0 && <strong>{editorQueueItems.length}</strong>}
+                    {visibleEditorQueueItems.length > 0 && <strong>{visibleEditorQueueItems.length}</strong>}
                   </button>
                 </div>
                 <button
@@ -4827,7 +7976,7 @@ export default function Workspace() {
           />
           <div className="workspace-panel__content workspace-panel__content--editor">
             {editorDeskMode === 'queue' ? (
-              <GenerationQueue items={editorQueueItems} />
+              <GenerationQueue items={visibleEditorQueueItems} />
             ) : activeEditorMedia ? (
               <div className={`editor-workbench editor-workbench--${activeEditorImage ? 'image' : 'video'}`}>
                 <div className="editor-workbench__identity">
@@ -4865,11 +8014,22 @@ export default function Workspace() {
                   )}
                 </div>
 
+                <EditorVersionStrip
+                  images={editorVersionImages}
+                  activeImageId={activeEditorImage?.id}
+                  onSelect={selectImageVersion}
+                  translate={w}
+                />
+
                 {editorPromptPanel}
 
                 <div className="editor-workbench__tools" aria-label={w('editor.tools')}>
                   {activeEditorImage ? (
                     <>
+                      <EditorToolButton icon={<RotateCw size={15} />} label={w('editor.regenerateImage')} disabled={isEditorBusy} onClick={() => openEditorRegenerateImage(activeEditorImage)} />
+                      {activeEditorShot && (
+                        <EditorToolButton icon={<RotateCw size={15} />} label={w('editor.regenerateStoryboard')} disabled={isEditorBusy} onClick={() => selectShot(activeEditorShot, { prepareGeneration: true })} />
+                      )}
                       <EditorToolButton icon={<WandSparkles size={15} />} label={w('editor.selectionEdit')} active={editorTool === 'selection'} disabled={isEditorBusy} onClick={() => {
                         setPendingImageEditRequest(null);
                         setPendingGenerationShotId(null);
@@ -4891,6 +8051,9 @@ export default function Workspace() {
                     </>
                   ) : (
                     <>
+                      {activeEditorShot && (
+                        <EditorToolButton icon={<RotateCw size={15} />} label={w('editor.regenerateStoryboard')} disabled={isEditorBusy} onClick={() => selectShot(activeEditorShot, { prepareGeneration: true })} />
+                      )}
                       <EditorToolButton icon={<Scissors size={15} />} label={w('editor.tailFrame')} disabled={isEditorBusy} onClick={extractVideoTailFrame} />
                       <EditorToolButton icon={<Sparkles size={15} />} label={w('editor.enhance')} disabled={isEditorBusy} onClick={prepareVideoEnhancement} />
                       <Link
@@ -4934,15 +8097,69 @@ export default function Workspace() {
               </div>
             ) : (
               <div className="editor-empty">
-                <span className="editor-empty__icon"><Frame size={20} /></span>
-                <strong>{w('editor.emptyTitle')}</strong>
-                <span>{w('editor.emptyHint')}</span>
+                {!isEditorPromptOpen && (
+                  <>
+                    <span className="editor-empty__icon"><Frame size={20} /></span>
+                    <strong>{w('editor.emptyTitle')}</strong>
+                    <span>{w('editor.emptyHint')}</span>
+                    {activeShot && (
+                      <EditorToolButton icon={<RotateCw size={15} />} label={w('editor.regenerateStoryboard')} onClick={() => selectShot(activeShot, { prepareGeneration: true })} />
+                    )}
+                  </>
+                )}
+                <EditorVersionStrip
+                  images={editorVersionImages}
+                  activeImageId={activeEditorImage?.id}
+                  onSelect={selectImageVersion}
+                  translate={w}
+                />
                 {editorPromptPanel}
               </div>
             )}
           </div>
         </section>
       </main>
+      {isPublicShareReplay ? (
+        <SharedReplayBar
+          run={replayRun?.run}
+          frames={publicReplayFrames}
+          index={replayIndex}
+          playing={replayPlaying}
+          speed={replaySpeed}
+          loading={replayLoading}
+          error={replayError}
+          onSelectStep={selectAgentReplayStep}
+          onStep={stepAgentReplay}
+          onSpeedChange={setReplaySpeed}
+          onTogglePlaying={togglePublicReplayPlayback}
+        />
+      ) : replayOpen && (
+        <AgentReplayPanel
+          replay={replayRun}
+          index={replayIndex}
+          playing={replayPlaying}
+          speed={replaySpeed}
+          loading={replayLoading}
+          error={replayError}
+          onClose={closeAgentReplay}
+          onTogglePlaying={() => {
+            const replaySteps = getReplaySteps(replayRun);
+            if (!replaySteps.length) return;
+            if (replayIndex >= replaySteps.length - 1) {
+              setReplayIndex(0);
+            }
+            setReplayPlaying(current => !current);
+          }}
+          onStep={stepAgentReplay}
+          onSelectStep={selectAgentReplayStep}
+          onSpeedChange={setReplaySpeed}
+          canManageShowcase={Boolean(currentUser)}
+          workspaceSnapshotAvailable={Boolean(
+            replayStep?.workspaceAfter || replayStep?.workspaceBefore,
+          )}
+          translate={w}
+        />
+      )}
     </div>
   );
 }
@@ -5010,9 +8227,10 @@ function GenerationQueue({ items }) {
 
 function GenerationSettings({
   translate,
+  modelKind = null,
   selectedVideoModel,
   selectedModelOption,
-  selectedModel,
+  selectedModelId,
   videoModelOptions,
   availableAspectRatios,
   selectedAspectRatio,
@@ -5020,6 +8238,7 @@ function GenerationSettings({
   activeVideoResolution,
   selectedVideoDuration,
   availableVideoDurations,
+  videoDurationUnavailable,
   openComposerMenu,
   setOpenComposerMenu,
   handleImageModelChange,
@@ -5027,6 +8246,9 @@ function GenerationSettings({
   setSelectedVideoResolution,
   setSelectedVideoDuration,
 }) {
+  const showVideoModels = modelKind !== 'image';
+  const showImageModels = modelKind !== 'video';
+
   return (
     <div className="chat__composer-settings">
       <div className="chat__composer-select-group chat__composer-select-group--model">
@@ -5043,19 +8265,29 @@ function GenerationSettings({
               {selectedVideoModel ? <Film size={13} /> : <Frame size={13} />}
             </span>
             <span className="chat__composer-picker-copy">
+              {isDoubaoVideoModel(selectedModelId) && (
+                <Star className="chat__composer-model-source" size={12} fill="currentColor" aria-hidden="true" />
+              )}
               <strong>{selectedModelOption.displayName || selectedModelOption.label || selectedModelOption.value}</strong>
             </span>
             <ChevronDown size={13} aria-hidden="true" />
           </button>
           {openComposerMenu === 'model' && (
-            <div className="chat__composer-picker-menu" role="listbox" aria-label={translate('chat.modelList')}>
-              <div className="chat__composer-picker-heading">{translate('chat.videoModels')}</div>
-              {videoModelOptions.map(option => (
-                <button
-                  className={`chat__composer-picker-option ${option.value === selectedModel ? 'is-selected' : ''}`}
+              <div className="chat__composer-picker-menu" role="listbox" aria-label={translate('chat.modelList')}>
+              {showVideoModels && (
+                <>
+                  <div className="chat__composer-picker-heading">{translate('chat.videoModels')}</div>
+                  {videoModelOptions.map(option => {
+                const isUnavailable = option.available === false;
+                const optionLabel = option.displayName || option.label || option.value;
+                return <button
+                  className={`chat__composer-picker-option ${canonicalWorkspaceModelId(option.value) === selectedModelId ? 'is-selected' : ''}${isUnavailable ? ' is-unavailable' : ''}`}
                   type="button"
                   role="option"
-                  aria-selected={option.value === selectedModel}
+                  aria-selected={canonicalWorkspaceModelId(option.value) === selectedModelId}
+                  aria-disabled={isUnavailable}
+                  disabled={isUnavailable}
+                  title={isUnavailable ? `${optionLabel} · ${translate('system.videoModelUnavailable')}` : optionLabel}
                   key={option.value}
                   onClick={() => {
                     handleImageModelChange(option.value);
@@ -5064,18 +8296,30 @@ function GenerationSettings({
                 >
                   <span className="chat__composer-picker-option-icon is-video"><Film size={13} /></span>
                   <span className="chat__composer-picker-option-copy">
-                    <strong>{option.displayName || option.label || option.value}</strong>
+                    {isDoubaoVideoModel(option.value) && (
+                      <Star className="chat__composer-model-source" size={12} fill="currentColor" aria-hidden="true" />
+                    )}
+                    <strong>{optionLabel}</strong>
+                    {isUnavailable && (
+                      <span className="chat__composer-picker-option-status">
+                        {translate('system.videoModelUnavailable')}
+                      </span>
+                    )}
                   </span>
-                  {option.value === selectedModel && <Check size={14} />}
+                  {canonicalWorkspaceModelId(option.value) === selectedModelId && <Check size={14} />}
                 </button>
-              ))}
-              <div className="chat__composer-picker-heading">{translate('chat.imageModels')}</div>
-              {VISIBLE_IMAGE_MODEL_OPTIONS.map(option => (
+                  })}
+                </>
+              )}
+              {showImageModels && (
+                <>
+                  <div className="chat__composer-picker-heading">{translate('chat.imageModels')}</div>
+                  {VISIBLE_IMAGE_MODEL_OPTIONS.map(option => (
                 <button
-                  className={`chat__composer-picker-option ${option.value === selectedModel ? 'is-selected' : ''}`}
+                  className={`chat__composer-picker-option ${canonicalWorkspaceModelId(option.value) === selectedModelId ? 'is-selected' : ''}`}
                   type="button"
                   role="option"
-                  aria-selected={option.value === selectedModel}
+                  aria-selected={canonicalWorkspaceModelId(option.value) === selectedModelId}
                   key={option.value}
                   onClick={() => {
                     handleImageModelChange(option.value);
@@ -5086,48 +8330,52 @@ function GenerationSettings({
                   <span className="chat__composer-picker-option-copy">
                     <strong>{option.displayName || option.label || option.value}</strong>
                   </span>
-                  {option.value === selectedModel && <Check size={14} />}
+                  {canonicalWorkspaceModelId(option.value) === selectedModelId && <Check size={14} />}
                 </button>
-              ))}
+                  ))}
+                </>
+              )}
             </div>
           )}
         </span>
       </div>
-      <div className="chat__composer-select-group chat__composer-select-group--ratio">
-        <span className={`chat__composer-picker chat__composer-picker--ratio ${openComposerMenu === 'ratio' ? 'is-open' : ''}`}>
-          <button
-            className="chat__composer-picker-trigger chat__composer-picker-trigger--ratio"
-            type="button"
-            aria-label={translate('chat.selectRatio')}
-            aria-haspopup="listbox"
-            aria-expanded={openComposerMenu === 'ratio'}
-            onClick={() => setOpenComposerMenu(current => current === 'ratio' ? null : 'ratio')}
-          >
-            <strong>{selectedAspectRatio}</strong>
-            <ChevronDown size={12} aria-hidden="true" />
-          </button>
-          {openComposerMenu === 'ratio' && (
-            <div className="chat__composer-picker-menu chat__composer-picker-menu--ratio" role="listbox" aria-label={translate('chat.ratioList')}>
-              {availableAspectRatios.map(value => (
-                <button
-                  className={`chat__composer-picker-ratio-option ${value === selectedAspectRatio ? 'is-selected' : ''}`}
-                  type="button"
-                  role="option"
-                  aria-selected={value === selectedAspectRatio}
-                  key={value}
-                  onClick={() => {
-                    setSelectedAspectRatio(value);
-                    setOpenComposerMenu(null);
-                  }}
-                >
-                  <span>{value}</span>
-                  {value === selectedAspectRatio && <Check size={14} />}
-                </button>
-              ))}
-            </div>
-          )}
-        </span>
-      </div>
+      {(!selectedVideoModel || availableAspectRatios.length > 0) && (
+        <div className="chat__composer-select-group chat__composer-select-group--ratio">
+          <span className={`chat__composer-picker chat__composer-picker--ratio ${openComposerMenu === 'ratio' ? 'is-open' : ''}`}>
+            <button
+              className="chat__composer-picker-trigger chat__composer-picker-trigger--ratio"
+              type="button"
+              aria-label={translate('chat.selectRatio')}
+              aria-haspopup="listbox"
+              aria-expanded={openComposerMenu === 'ratio'}
+              onClick={() => setOpenComposerMenu(current => current === 'ratio' ? null : 'ratio')}
+            >
+              <strong>{selectedAspectRatio}</strong>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {openComposerMenu === 'ratio' && (
+              <div className="chat__composer-picker-menu chat__composer-picker-menu--ratio" role="listbox" aria-label={translate('chat.ratioList')}>
+                {availableAspectRatios.map(value => (
+                  <button
+                    className={`chat__composer-picker-ratio-option ${value === selectedAspectRatio ? 'is-selected' : ''}`}
+                    type="button"
+                    role="option"
+                    aria-selected={value === selectedAspectRatio}
+                    key={value}
+                    onClick={() => {
+                      setSelectedAspectRatio(value);
+                      setOpenComposerMenu(null);
+                    }}
+                  >
+                    <span>{value}</span>
+                    {value === selectedAspectRatio && <Check size={14} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </span>
+        </div>
+      )}
       {selectedVideoModel && availableVideoResolutions.length > 0 && (
         <div className="chat__composer-select-group">
           <span className={`chat__composer-picker chat__composer-picker--resolution ${openComposerMenu === 'resolution' ? 'is-open' : ''}`}>
@@ -5202,66 +8450,292 @@ function GenerationSettings({
           </span>
         </div>
       )}
+      {selectedVideoModel && availableVideoDurations.length === 0 && (
+        <span className="chat__composer-hint" role="status">
+          {videoDurationUnavailable}
+        </span>
+      )}
     </div>
   );
 }
 
 function EditorGenerationPrompt({
-  context,
-  isOpen,
   composerRef,
   prompt,
+  activeImageAssets = [],
+  activeVideo = null,
+  referenceAssets,
+  imageAssets,
+  mentionReferences = [],
+  resolveMention,
   inputRef,
   isEnhancing,
   canSubmit,
-  onOpen,
   onClose,
   onPromptChange,
+  onRemoveImage,
+  onRemoveVideo,
   onEnhance,
   onSubmit,
   onKeyDown,
+  generationError,
+  onDismissGenerationError,
+  translateGlobal,
   settingsProps,
+  continuity = null,
+  onToggleContinuity,
   translate,
 }) {
+  const [mentionSearch, setMentionSearch] = useState(null);
+  const [mentionCategory, setMentionCategory] = useState(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionDropdownRef = useRef(null);
+  const mentionCandidates = useMemo(
+    () => mentionSearch === null || mentionCategory === null
+      ? []
+      : filterMentionReferences(mentionReferences, mentionSearch, mentionCategory),
+    [mentionCategory, mentionReferences, mentionSearch],
+  );
+  const mentionCategories = useMemo(
+    () => mentionSearch === null
+      ? []
+      : getMentionCategories(mentionReferences, mentionSearch),
+    [mentionReferences, mentionSearch],
+  );
+
+  const updateMentionState = useCallback((value) => {
+    const cursorPos = inputRef.current?.getSelectionOffset?.() ?? value.length;
+    const trigger = getMentionTrigger(value, cursorPos);
+    if (!trigger) {
+      setMentionSearch(null);
+      setMentionCategory(null);
+      setMentionIndex(0);
+      return;
+    }
+    setMentionSearch(trigger.query);
+    setMentionCategory(null);
+    setMentionIndex(0);
+  }, [inputRef]);
+
+  const insertMention = useCallback((reference) => {
+    const cursorPos = inputRef.current?.getSelectionOffset?.() ?? prompt.length;
+    const trigger = getMentionTrigger(prompt, cursorPos);
+    if (!trigger) return;
+    const token = `${reference.token} `;
+    inputRef.current?.replaceTextRange?.(trigger.start, trigger.end, token);
+    setMentionSearch(null);
+    setMentionCategory(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus?.();
+    });
+  }, [inputRef, prompt]);
+
+  const handlePromptClick = event => {
+    const mentionLink = event.target.closest?.('[data-mention]');
+    if (mentionLink) event.preventDefault();
+    updateMentionState(prompt);
+  };
+
+  const handlePromptChange = value => {
+    onPromptChange(value);
+    updateMentionState(value);
+  };
+
+  const handlePromptKeyDown = event => {
+    if (event.nativeEvent?.isComposing || event.keyCode === 229) {
+      onKeyDown?.(event);
+      return;
+    }
+    if (mentionSearch !== null) {
+      const itemCount = mentionCategory === null
+        ? mentionCategories.length
+        : mentionCandidates.length;
+      if (event.key === 'ArrowDown' && itemCount > 0) {
+        event.preventDefault();
+        setMentionIndex(current => Math.min(current + 1, itemCount - 1));
+        return;
+      }
+      if (event.key === 'ArrowUp' && itemCount > 0) {
+        event.preventDefault();
+        setMentionIndex(current => Math.max(current - 1, 0));
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        if (mentionCategory === null && mentionCategories.length > 0) {
+          event.preventDefault();
+          const category = mentionCategories[mentionIndex];
+          if (category) {
+            setMentionCategory(category.key);
+            setMentionSearch('');
+            setMentionIndex(0);
+          }
+          return;
+        }
+        if (mentionCandidates.length > 0) {
+          event.preventDefault();
+          const reference = mentionCandidates[mentionIndex];
+          if (reference) insertMention(reference);
+          return;
+        }
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (mentionCategory !== null) {
+          setMentionCategory(null);
+          setMentionIndex(0);
+        } else {
+          setMentionSearch(null);
+        }
+        return;
+      }
+    }
+    onKeyDown?.(event);
+  };
+
   return (
-    <section ref={composerRef} className={`editor-generation ${isOpen ? 'is-open' : ''}`} aria-label={translate('editor.generationPrompt')}>
-      {!isOpen ? (
-        <button
-          className="editor-generation__trigger"
-          type="button"
-          title={translate('editor.openPrompt')}
-          aria-label={translate('editor.openPrompt')}
-          onClick={onOpen}
-        >
-          <span className="editor-generation__trigger-label"><Sparkles size={13} /> {translate('editor.promptLabel')}</span>
-          <span className="editor-generation__trigger-value">{context.prompt || translate('editor.promptEmpty')}</span>
-          <Pencil size={13} aria-hidden="true" />
-        </button>
-      ) : (
-        <div className="editor-generation__panel">
-          <div className="editor-generation__header">
-            <div>
-              <strong>{translate('editor.generationPrompt')}</strong>
-              <span>{context.label}</span>
+    <section ref={composerRef} className="editor-generation is-open" aria-label={translate('editor.generationPrompt')}>
+      <div className="editor-generation__panel">
+        <div className="editor-generation__surface">
+          {(activeImageAssets.length > 0 || activeVideo) && (
+            <div className="editor-generation__references" aria-label={translate('image.referenceAssets')}>
+              <div className="editor-generation__reference-list">
+                {activeImageAssets.map(image => (
+                  <div className="editor-generation__reference-item" key={image.id} title={image.title}>
+                    <img src={image.src || image.imageUrl} alt={image.title} />
+                    <span>{image.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveImage?.(image)}
+                      title={translate('chat.removeImage', { title: image.title })}
+                      aria-label={translate('chat.removeImage', { title: image.title })}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+                {activeVideo && (
+                  <div className="editor-generation__reference-item editor-generation__reference-item--video" title={activeVideo.title}>
+                    <span className="editor-generation__reference-video">
+                      <video
+                        src={activeVideo.src}
+                        poster={activeVideo.poster || activeVideo.thumbnail || activeVideo.thumbnailUrl || undefined}
+                        muted
+                        playsInline
+                        preload="none"
+                      />
+                      <Play size={11} fill="currentColor" />
+                    </span>
+                    <span>{activeVideo.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveVideo?.(activeVideo)}
+                      title={translate('chat.removeVideo')}
+                      aria-label={translate('chat.removeVideo')}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-            <button
-              className="editor-generation__close"
-              type="button"
-              title={translate('editor.closePrompt')}
-              aria-label={translate('editor.closePrompt')}
-              onClick={onClose}
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <textarea
+          )}
+          {continuity && (
+            <div className={`editor-generation__continuity ${continuity.enabled ? 'is-enabled' : ''} ${continuity.isPreparing ? 'is-preparing' : ''}`}>
+              <button
+                className="editor-generation__continuity-toggle"
+                type="button"
+                role="switch"
+                aria-checked={continuity.enabled}
+                aria-label={translate('editor.continuityToggle')}
+                onClick={onToggleContinuity}
+                disabled={continuity.isPreparing}
+              >
+                <span className="editor-generation__continuity-icon" aria-hidden="true"><Film size={14} /></span>
+                <span className="editor-generation__continuity-copy">
+                  <strong>{translate('editor.continuityToggle')}</strong>
+                  <small>
+                    {continuity.isPreparing
+                      ? translate('editor.continuityExtracting')
+                      : !continuity.enabled
+                        ? translate('editor.continuityDisabled')
+                        : continuity.isFirstShot
+                          ? translate('editor.continuityFirstShot')
+                          : continuity.ready
+                            ? translate(continuity.mode === 'strict_first_frame'
+                              ? 'editor.continuityReady'
+                              : 'editor.continuityReadyReference')
+                            : continuity.available
+                              ? translate('editor.continuityOnSubmit')
+                              : translate('editor.continuityUnavailable')}
+                  </small>
+                </span>
+                <span className="editor-generation__continuity-switch" aria-hidden="true"><span /></span>
+              </button>
+              {continuity.enabled && continuity.tailFrameUrl && (
+                <img
+                  className="editor-generation__continuity-preview"
+                  src={continuity.tailFrameUrl}
+                  alt={translate('editor.continuityPreviewAlt')}
+                />
+              )}
+            </div>
+          )}
+          <MentionEditor
             ref={inputRef}
-            value={prompt}
-            rows={3}
+            className="editor-generation__input"
+            aria-label={translate('editor.generationPrompt')}
             placeholder={translate('editor.promptPlaceholder')}
-            aria-label={translate('editor.promptLabel')}
-            onChange={event => onPromptChange(event.target.value)}
-            onKeyDown={onKeyDown}
+            value={prompt}
+            referenceAssets={referenceAssets}
+            imageAssets={imageAssets}
+            resolveMention={resolveMention}
+            onChange={handlePromptChange}
+            onKeyDown={handlePromptKeyDown}
+            onClick={handlePromptClick}
+          />
+          {generationError && (
+            <div className="editor-generation__error" role="alert" aria-live="assertive">
+              <Coins size={16} aria-hidden="true" />
+              <div className="editor-generation__error-copy">
+                <strong>
+                  {translateGlobal(generationError.insufficientCredits
+                    ? 'generateModal.workspaceCreditsAlert'
+                    : 'generateModal.workspaceGenerationError')}
+                </strong>
+                <span>{generationError.message}</span>
+                {generationError.insufficientCredits && (
+                  <Link to="/balance">{translateGlobal('generateModal.workspaceViewCredits')}</Link>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onDismissGenerationError}
+                aria-label={translateGlobal('generateModal.workspaceDismissError')}
+                title={translateGlobal('generateModal.workspaceDismissError')}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          <MentionMenu
+            menuRef={mentionDropdownRef}
+            open={mentionSearch !== null}
+            references={mentionCandidates}
+            categories={mentionCategories}
+            selectedCategory={mentionCategory}
+            activeIndex={mentionIndex}
+            onSelect={insertMention}
+            onSelectCategory={category => {
+              setMentionCategory(category);
+              setMentionSearch('');
+              setMentionIndex(0);
+            }}
+            onBack={() => {
+              setMentionCategory(null);
+              setMentionIndex(0);
+            }}
+            onHover={setMentionIndex}
           />
           <div className="editor-generation__footer">
             <div className="editor-generation__tools">
@@ -5274,6 +8748,15 @@ function EditorGenerationPrompt({
                 disabled={!prompt.trim() || isEnhancing}
               >
                 <WandSparkles size={14} />
+              </button>
+              <button
+                className="editor-generation__close"
+                type="button"
+                title={translate('editor.closePrompt')}
+                aria-label={translate('editor.closePrompt')}
+                onClick={onClose}
+              >
+                <X size={14} />
               </button>
             </div>
             <GenerationSettings {...settingsProps} />
@@ -5289,7 +8772,7 @@ function EditorGenerationPrompt({
             </button>
           </div>
         </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -5318,5 +8801,44 @@ function EditorToolButton({ icon, label, active = false, disabled = false, onCli
       {icon}
       <span>{label}</span>
     </button>
+  );
+}
+
+function EditorVersionStrip({
+  images = [],
+  activeImageId = '',
+  onSelect,
+  translate,
+}) {
+  if (!Array.isArray(images) || images.length < 2) return null;
+
+  return (
+    <section className="editor-versions" aria-label={translate('editor.versions')}>
+      <div className="editor-versions__heading">
+        <span>{translate('editor.versions')}</span>
+        <small>{translate('editor.versionCount', { count: images.length })}</small>
+      </div>
+      <div className="editor-versions__list">
+        {images.map(image => (
+          <button
+            className={`editor-version ${image.id === activeImageId ? 'is-active' : ''}`}
+            type="button"
+            key={image.id}
+            onClick={() => onSelect(image)}
+            title={translate('editor.versionLabel', { version: image.version || '' })}
+            aria-label={translate('editor.versionLabel', { version: image.version || '' })}
+          >
+            <span className="editor-version__media">
+              <img src={image.src} alt={image.title} loading="lazy" decoding="async" />
+              <span>{`v${image.version || ''}`}</span>
+            </span>
+            <span className="editor-version__copy">
+              <strong>{image.title}</strong>
+              <small>{image.prompt || image.meta}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }

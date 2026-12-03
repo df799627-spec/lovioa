@@ -6,9 +6,10 @@ import { useTranslation } from 'react-i18next';
 import { useApp } from '../../context/AppContext';
 import { trackAction } from '../../services/analytics';
 import ShareButton from '../ShareButton/ShareButton';
+import Avatar from '../Avatar/Avatar';
 import './PromptCard.css';
 
-export default function PromptCard({ prompt, index = 0, compact = false }) {
+export default function PromptCard({ prompt, compact = false }) {
   const { likedIds, savedIds, toggleLike, toggleSave } = useApp();
   const { t, i18n } = useTranslation();
   const liked = likedIds.has(prompt.id);
@@ -44,9 +45,8 @@ export default function PromptCard({ prompt, index = 0, compact = false }) {
   return (
     <motion.div
       className={`prompt-card ${compact ? 'prompt-card--compact' : ''}`}
-      initial={{ opacity: 0, y: 24 }}
+      initial={false}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1], delay: (index % 5) * 0.07 }}
     >
       <div className={`prompt-card__image-wrap ${hasImage ? '' : 'prompt-card__image-wrap--empty'}`}>
         <Link
@@ -125,17 +125,23 @@ export default function PromptCard({ prompt, index = 0, compact = false }) {
               to={`/profile/${prompt.author.userId}`}
               className="prompt-card__author-link"
             >
-              <img
+              <Avatar
                 src={prompt.author.avatar}
                 alt={prompt.author.name}
+                name={prompt.author.name}
+                seed={prompt.author.userId || prompt.author.name}
                 className="prompt-card__avatar"
+                iconSize={14}
               />
             </Link>
           ) : (
-            <img
+            <Avatar
               src={prompt.author.avatar}
               alt={prompt.author.name}
+              name={prompt.author.name}
+              seed={prompt.author.userId || prompt.author.name}
               className="prompt-card__avatar"
+              iconSize={14}
             />
           )}
           <div className="prompt-card__author-info">

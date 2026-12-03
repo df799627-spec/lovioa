@@ -1,0 +1,220 @@
+.generation-queue {
+  width: 100%;
+  padding: 18px;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.generation-queue__header,
+.generation-queue__title,
+.generation-queue__item-heading,
+.generation-queue__meta {
+  display: flex;
+  align-items: center;
+}
+
+.generation-queue__header {
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.generation-queue__title {
+  gap: 9px;
+  min-width: 0;
+}
+
+.generation-queue__icon,
+.generation-queue__item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--brand);
+  background: var(--color-accent-soft);
+  border-radius: var(--radius-sm);
+}
+
+.generation-queue__icon {
+  width: 30px;
+  height: 30px;
+}
+
+.generation-queue__eyebrow {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.generation-queue__title strong {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+
+.generation-queue__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  font-weight: 650;
+}
+
+.generation-queue__link:hover {
+  color: var(--brand);
+}
+
+.generation-queue__list {
+  display: grid;
+  gap: 8px;
+}
+
+.generation-queue__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.generation-queue__item-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.generation-queue__item--video .generation-queue__item-icon {
+  color: var(--vs-accent, var(--brand));
+  background: color-mix(in oklab, var(--vs-accent, var(--brand)) 12%, transparent);
+}
+
+.generation-queue__item-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.generation-queue__item-heading {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.generation-queue__item-heading strong {
+  color: var(--foreground);
+  font-size: var(--text-xs);
+}
+
+.generation-queue__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
+.generation-queue__status > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.generation-queue__status.is-queued > span {
+  background: var(--muted-foreground);
+}
+
+.generation-queue__item-copy p {
+  margin: 5px 0 8px;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.generation-queue__progress {
+  height: 4px;
+  margin-bottom: 8px;
+  overflow: hidden;
+  background: var(--muted);
+  border-radius: var(--radius-full);
+}
+
+.generation-queue__progress span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+  border-radius: inherit;
+  transition: width 200ms ease;
+}
+
+.generation-queue__meta {
+  gap: 10px;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+}
+
+.generation-queue__meta span + span::before {
+  margin-right: 10px;
+  content: '·';
+}
+
+.generation-queue__loader {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  color: var(--brand);
+}
+
+.generation-queue__empty {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 18px 12px 10px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.generation-queue__empty span {
+  color: var(--foreground);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.generation-queue__empty small {
+  max-width: 420px;
+  font-size: var(--text-2xs);
+}
+
+.generation-queue--compact {
+  padding: 13px;
+}
+
+.generation-queue--compact .generation-queue__header {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 640px) {
+  .generation-queue {
+    padding: 14px;
+  }
+
+  .generation-queue__link span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+}

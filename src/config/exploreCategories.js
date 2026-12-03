@@ -15,7 +15,7 @@ const category = (key, zh, en, sourceCategories, subcategories = [ALL]) => ({
 
 export const EXPLORE_CATEGORIES = [
   category('featured', '精选', 'Featured', null),
-  category('ecommerce', '电商', 'E-commerce', ['Ecommerce', 'Fashion', 'Food'], [
+  category('ecommerce', '电商', 'E-commerce', ['Ecommerce'], [
     ALL,
     item('womenswear', '女装', 'Womenswear', ['women', 'woman', 'dress', 'skirt', '女装', '女模', '女款']),
     item('menswear', '男装', 'Menswear', ['men', 'man', 'suit', 'menswear', '男装', '男模', '男款']),
@@ -170,6 +170,7 @@ export function getSubcategoryLabel(option, language = 'en') {
 }
 
 export function matchesExploreCategory(prompt, categoryKey) {
+  if (categoryKey === 'ecommerce') return isEcommercePrompt(prompt);
   if (prompt?.exploreCategory) {
     const promptCategories = Array.isArray(prompt.exploreCategory)
       ? prompt.exploreCategory
@@ -178,6 +179,136 @@ export function matchesExploreCategory(prompt, categoryKey) {
   }
   const category = getExploreCategory(categoryKey);
   return !category.sourceCategories || category.sourceCategories.includes(prompt?.category);
+}
+
+const ECOMMERCE_PRODUCT_TERMS = [
+  'ecommerce',
+  'e-commerce',
+  'product shot',
+  'product photography',
+  'product photo',
+  'packshot',
+  'catalog photography',
+  'commercial product',
+  'product visualization',
+  '商品',
+  '电商',
+  '产品',
+  '商品摄影',
+  '商业摄影',
+  '商品主图',
+  '详情页',
+  '白底图',
+];
+
+const ECOMMERCE_OBJECT_TERMS = [
+  'handbag',
+  'dress',
+  'shirt',
+  'jacket',
+  'coat',
+  'skirt',
+  'sweater',
+  'suit',
+  'clothing',
+  'apparel',
+  'sneaker',
+  'shoe',
+  'watch',
+  'jewelry',
+  'earphone',
+  'headphone',
+  'smartphone',
+  'laptop',
+  'perfume',
+  'skincare',
+  'cosmetic',
+  'packaging',
+  'furniture',
+  'handbag',
+  '手袋',
+  '连衣裙',
+  '衬衫',
+  '夹克',
+  '外套',
+  '半裙',
+  '毛衣',
+  '西装',
+  '服装',
+  '鞋',
+  '腕表',
+  '珠宝',
+  '耳机',
+  '手机',
+  '电脑',
+  '香水',
+  '护肤',
+  '化妆品',
+  '包装',
+  '家具',
+  '食品',
+  '饮品',
+];
+
+const ECOMMERCE_NON_PRODUCT_TERMS = [
+  'fantasy',
+  'dragon',
+  'rpg',
+  'warrior',
+  'character design',
+  'concept art',
+  'library',
+  'bookbinding',
+  'letterpress',
+  'street photography',
+  'street scene',
+  'coffee shop',
+  'cafe scene',
+  'café scene',
+  'travel scene',
+  'landscape',
+  'editorial fashion',
+  'fashion editorial',
+  'illustration',
+  '奇幻',
+  '巨龙',
+  '图书馆',
+  '装订',
+  '街拍',
+  '咖啡店',
+  '风景',
+  '插画',
+];
+
+function isEcommercePrompt(prompt) {
+  if (!['Ecommerce', 'Food', 'Fashion'].includes(String(prompt?.category || '').trim())
+    && !prompt?.exploreCategory) {
+    return false;
+  }
+
+  const text = [
+    prompt?.title,
+    prompt?.prompt,
+    prompt?.promptZh,
+    ...(Array.isArray(prompt?.tags) ? prompt.tags : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  if (!text) return false;
+  if (ECOMMERCE_NON_PRODUCT_TERMS.some(term => text.includes(term))) return false;
+
+  const hasCommerceIntent = ECOMMERCE_PRODUCT_TERMS.some(term => text.includes(term));
+  if (hasCommerceIntent) return true;
+
+  const sourceCategory = String(prompt?.category || '').trim();
+  if (sourceCategory !== 'Ecommerce' && prompt?.exploreCategory !== 'ecommerce') {
+    return false;
+  }
+  if (['Food', 'Fashion'].includes(sourceCategory)) return false;
+
+  return ECOMMERCE_OBJECT_TERMS.some(term => text.includes(term));
 }
 
 export function matchesSubcategory(prompt, option) {

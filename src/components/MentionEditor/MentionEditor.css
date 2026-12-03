@@ -1,0 +1,74 @@
+.mention-editor {
+  position: relative;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mention-editor:empty::before {
+  content: attr(data-placeholder);
+  color: color-mix(in srgb, var(--muted-foreground, var(--color-text-tertiary)) 78%, transparent);
+  pointer-events: none;
+}
+
+.mention-editor__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(240px, 100%);
+  margin: 0 2px;
+  padding: 2px 7px 2px 4px;
+  vertical-align: middle;
+  color: var(--brand-foreground, #fff);
+  font-size: 0.92em;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+  background: var(--brand, #2563eb);
+  border: 1px solid color-mix(in srgb, var(--brand, #2563eb) 78%, #000);
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+  text-decoration: none;
+  transition: filter 140ms ease, box-shadow 140ms ease;
+}
+
+.mention-editor__chip:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand, #2563eb) 20%, transparent);
+}
+
+.mention-editor__chip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand, #2563eb) 70%, transparent);
+  outline-offset: 2px;
+}
+
+.mention-editor__chip-thumb {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  color: var(--brand, #2563eb);
+  background: var(--brand-foreground, #fff);
+  border-radius: 50%;
+}
+
+.mention-editor__chip-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mention-editor__chip-placeholder {
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.mention-editor__chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

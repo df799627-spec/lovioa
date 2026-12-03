@@ -28,6 +28,13 @@ function getPasswordStrengthLabel(score) {
   return 'strong';
 }
 
+const LOCAL_TEST_EMAIL = import.meta.env.DEV
+  ? import.meta.env.VITE_LOCAL_TEST_EMAIL || ''
+  : '';
+const LOCAL_TEST_PASSWORD = import.meta.env.DEV
+  ? import.meta.env.VITE_LOCAL_TEST_PASSWORD || ''
+  : '';
+
 export default function Auth() {
   const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
   const { t } = useTranslation();
@@ -45,8 +52,8 @@ export default function Auth() {
   const [searchParams] = useSearchParams();
   const [mode, setMode] = useState('login');
   const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState(LOCAL_TEST_EMAIL);
+  const [password, setPassword] = useState(LOCAL_TEST_PASSWORD);
   const [showPw, setShowPw] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);

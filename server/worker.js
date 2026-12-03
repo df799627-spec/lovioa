@@ -29,8 +29,8 @@ function loadEnvFile(filePath) {
 loadEnvFile(path.join(ROOT_DIR, '.env'));
 loadEnvFile(path.join(__dirname, '.env'));
 
-const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || 'https://api.openai.com/v1';
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
+const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || process.env.VITE_OPENAI_API_BASE_URL || 'https://api.openai.com/v1';
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY || process.env.VITE_OPENAI_API_KEY || '';
 const OPENAI_IMAGE_MODEL_KEYS = process.env.OPENAI_IMAGE_MODEL_KEYS || '';
 const NANO_IMAGE_PROXY_URL = process.env.NANO_IMAGE_PROXY_URL || '';
 const GEN_FAST_API_BASE_URL = process.env.GEN_FAST_API_BASE_URL || '';

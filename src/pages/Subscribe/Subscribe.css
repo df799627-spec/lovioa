@@ -873,3 +873,328 @@
     border-radius: 18px;
   }
 }
+
+/* ── Payment surface polish ─────────────────────────────── */
+.subscribe-page {
+  background:
+    radial-gradient(circle at 8% 8%, color-mix(in oklab, var(--brand) 5%, transparent), transparent 32rem),
+    var(--background);
+}
+
+.subscribe-page__header {
+  margin-bottom: var(--space-7);
+}
+
+.subscribe-card {
+  border-radius: 16px;
+  padding: 22px 22px 20px;
+  background: color-mix(in oklab, var(--color-surface) 98%, var(--brand));
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--transition-base),
+    background-color var(--transition-base),
+    box-shadow var(--transition-base);
+}
+
+.subscribe-card:hover {
+  border-color: color-mix(in oklab, var(--color-accent) 42%, var(--color-border));
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card-hover);
+  transform: none;
+}
+
+.subscribe-card--selected,
+.subscribe-card--selected:hover {
+  border-color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-surface) 96%, var(--brand));
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-accent) 22%, transparent), var(--shadow-card);
+}
+
+.subscribe-card__badge {
+  top: 14px;
+  left: 14px;
+  transform: none;
+  padding: 5px 9px;
+  border: 1px solid color-mix(in oklab, var(--color-accent) 22%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface));
+  color: var(--color-accent);
+  font-size: 0.65rem;
+  letter-spacing: 0.04em;
+  box-shadow: none;
+}
+
+.subscribe-card__current {
+  top: 14px;
+  right: 14px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--color-accent) 8%, var(--color-surface));
+}
+
+.subscribe-card__cover {
+  aspect-ratio: 2.15;
+  margin: -10px -10px 20px;
+  border-radius: 12px;
+}
+
+.subscribe-card__cover img,
+.subscribe-card:hover .subscribe-card__cover img {
+  transition: none;
+  transform: none;
+}
+
+.subscribe-card__cover-overlay {
+  right: 9px;
+  bottom: 9px;
+  padding: 4px 8px;
+  border-color: rgba(255, 255, 255, 0.42);
+  background: rgba(25, 20, 16, 0.48);
+  font-size: 0.66rem;
+}
+
+.subscribe-card__header {
+  margin-bottom: 20px;
+  padding-bottom: 18px;
+}
+
+.subscribe-card__name {
+  margin-bottom: 10px;
+  color: var(--color-text);
+  letter-spacing: 0.02em;
+}
+
+.subscribe-card__currency {
+  font-size: 1.2rem;
+}
+
+.subscribe-card__amount {
+  font-size: 2.8rem;
+  letter-spacing: -0.03em;
+}
+
+.subscribe-card__period {
+  font-size: 0.78rem;
+}
+
+.subscribe-card__allocation {
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.subscribe-card__allocation > div {
+  padding: 10px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--color-surface) 96%, var(--brand));
+}
+
+.subscribe-card__video-budget {
+  margin-top: 12px;
+  border-radius: 10px;
+}
+
+.subscribe-card__benefits {
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.subscribe-card__select-btn {
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 9px;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.subscribe-card__select-btn:hover,
+.subscribe-card__select-btn.active {
+  box-shadow: none;
+  transform: none;
+}
+
+.subscribe-page__action {
+  gap: 12px;
+  margin-top: var(--space-6);
+}
+
+.subscribe-page__checkout-btn {
+  min-height: 50px;
+  min-width: 260px;
+  border-radius: 10px;
+  box-shadow: 0 8px 20px color-mix(in oklab, var(--brand) 18%, transparent);
+  transition:
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.subscribe-page__checkout-btn:hover:not(:disabled) {
+  box-shadow: 0 10px 24px color-mix(in oklab, var(--brand) 24%, transparent);
+  transform: none;
+}
+
+@media (max-width: 800px) {
+  .subscribe-page__inner {
+    max-width: 640px;
+  }
+
+  .subscribe-card__cover {
+    aspect-ratio: 2.5;
+  }
+}
+
+@media (max-width: 480px) {
+  .subscribe-page__header {
+    margin-bottom: var(--space-6);
+  }
+
+  .subscribe-page__title {
+    font-size: 2.25rem;
+  }
+
+  .subscribe-card {
+    padding: 18px;
+  }
+
+  .subscribe-card__cover {
+    margin: -8px -8px 18px;
+    aspect-ratio: 2.35;
+  }
+
+  .subscribe-card__amount {
+    font-size: 2.55rem;
+  }
+
+  .subscribe-page__checkout-btn {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+/* ── Video pricing reference ────────────────────────────── */
+.subscribe-page__video-pricing {
+  margin-bottom: var(--space-7);
+  padding: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: color-mix(in oklab, var(--color-surface) 98%, var(--brand));
+  color: var(--color-text);
+  box-shadow: var(--shadow-card);
+}
+
+.subscribe-page__video-pricing::after {
+  display: none;
+}
+
+.subscribe-page__video-pricing-header {
+  gap: var(--space-6);
+  align-items: start;
+  margin-bottom: 20px;
+}
+
+.subscribe-page__video-eyebrow {
+  color: var(--color-accent);
+}
+
+.subscribe-page__video-pricing h2 {
+  margin-top: 6px;
+  color: var(--color-text);
+  letter-spacing: -0.025em;
+}
+
+.subscribe-page__video-pricing-header p {
+  color: var(--color-secondary);
+}
+
+.subscribe-page__video-table-wrap {
+  border-color: var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.subscribe-page__video-table th {
+  border-bottom-color: var(--color-border);
+  color: var(--color-secondary);
+  background: color-mix(in oklab, var(--color-surface) 96%, var(--brand));
+}
+
+.subscribe-page__video-table td {
+  border-bottom-color: var(--color-border);
+  color: var(--color-secondary);
+}
+
+.subscribe-page__video-table tbody tr:hover {
+  background: var(--color-accent-bg);
+}
+
+.subscribe-page__video-table td strong {
+  color: var(--color-text);
+}
+
+.subscribe-page__video-table td span,
+.subscribe-page__video-table td small {
+  color: var(--color-secondary);
+}
+
+.subscribe-page__video-notes {
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.subscribe-page__video-notes > div {
+  padding: 13px 14px;
+  border-color: var(--color-border);
+  border-radius: 11px;
+  background: color-mix(in oklab, var(--color-surface) 96%, var(--brand));
+}
+
+.subscribe-page__video-notes strong {
+  color: var(--color-text);
+}
+
+.subscribe-page__video-notes span {
+  color: var(--color-secondary);
+}
+
+.subscribe-card__video-budget {
+  border: 1px solid color-mix(in oklab, var(--color-accent) 22%, var(--color-border));
+  background: color-mix(in oklab, var(--color-accent) 8%, var(--color-surface));
+  color: var(--color-text);
+}
+
+.subscribe-card__video-budget-head > span {
+  color: var(--color-accent);
+}
+
+.subscribe-card__video-budget-head strong {
+  color: var(--color-text);
+}
+
+.subscribe-card__video-budget > span {
+  color: var(--color-secondary);
+}
+
+@media (max-width: 800px) {
+  .subscribe-page__video-pricing {
+    padding: 20px;
+  }
+
+  .subscribe-page__video-table {
+    min-width: 700px;
+  }
+}
+
+@media (max-width: 480px) {
+  .subscribe-page__video-pricing {
+    padding: 18px 14px;
+  }
+
+  .subscribe-page__video-pricing-header {
+    gap: 10px;
+  }
+
+  .subscribe-page__video-table th,
+  .subscribe-page__video-table td {
+    padding: 12px;
+  }
+}

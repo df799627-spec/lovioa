@@ -7,6 +7,7 @@ import { api } from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import { trackAction } from '../../services/analytics';
 import { inferPromptTags, normalizePromptCategory } from '../../utils/promptCategory';
+import MentionInput from '../../components/MentionInput/MentionInput';
 import './Upload.css';
 
 const STEP_KEYS = [
@@ -174,7 +175,13 @@ export default function Upload() {
                     <h3>{t('upload.step2Title')}</h3>
                     <p>{t('upload.step2Desc')}</p>
                   </div>
-                  <textarea className="upload__textarea" placeholder={t('upload.promptPlaceholder')} value={promptText} onChange={e => setPromptText(e.target.value)} rows={8} />
+                  <MentionInput
+                    className="upload__textarea"
+                    placeholder={t('upload.promptPlaceholder')}
+                    value={promptText}
+                    onChange={setPromptText}
+                    rows={8}
+                  />
                   <div className="upload__char-count">
                     {t('upload.charCount', { count: promptText.length })}
                     {promptText.length < 30 && promptText.length > 0 && <span className="upload__char-hint">{t('upload.charHint')}</span>}

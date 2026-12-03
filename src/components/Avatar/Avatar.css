@@ -1,0 +1,76 @@
+.avatar-fallback {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  color: var(--avatar-ink);
+  background:
+    radial-gradient(circle at 28% 24%, rgba(255, 255, 255, 0.34), transparent 32%),
+    linear-gradient(145deg, var(--avatar-bg), var(--avatar-bg-deep));
+}
+
+.avatar-fallback::before,
+.avatar-fallback::after {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+  border-radius: 50%;
+}
+
+.avatar-fallback::before {
+  width: 145%;
+  height: 145%;
+  right: -62%;
+  bottom: -68%;
+  background: var(--avatar-mark);
+}
+
+.avatar-fallback::after {
+  width: 42%;
+  height: 42%;
+  left: 12%;
+  bottom: 12%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.avatar-fallback svg {
+  position: relative;
+  z-index: 1;
+}
+
+.avatar-fallback--1 {
+  --avatar-bg: #2f6f72;
+  --avatar-bg-deep: #183f4a;
+  --avatar-mark: rgba(239, 197, 106, 0.62);
+  --avatar-ink: #fff8e7;
+}
+
+.avatar-fallback--2 {
+  --avatar-bg: #9d4f43;
+  --avatar-bg-deep: #5f2835;
+  --avatar-mark: rgba(250, 211, 170, 0.58);
+  --avatar-ink: #fff4ec;
+}
+
+.avatar-fallback--3 {
+  --avatar-bg: #4d628a;
+  --avatar-bg-deep: #283654;
+  --avatar-mark: rgba(201, 221, 255, 0.56);
+  --avatar-ink: #f5f8ff;
+}
+
+.avatar-fallback--4 {
+  --avatar-bg: #82704a;
+  --avatar-bg-deep: #493d2c;
+  --avatar-mark: rgba(237, 223, 161, 0.58);
+  --avatar-ink: #fff9df;
+}
+
+.avatar-fallback--5 {
+  --avatar-bg: #735b82;
+  --avatar-bg-deep: #3d2c52;
+  --avatar-mark: rgba(240, 196, 225, 0.56);
+  --avatar-ink: #fff5fd;
+}

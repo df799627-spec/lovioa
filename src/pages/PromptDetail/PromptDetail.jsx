@@ -14,6 +14,7 @@ import PromptCard from '../../components/PromptCard/PromptCard';
 import EditModal from '../../components/EditModal/EditModal';
 import SEO, { imageObjectJsonLd, breadcrumbJsonLd } from '../../components/SEO/SEO';
 import ShareButton from '../../components/ShareButton/ShareButton';
+import Avatar from '../../components/Avatar/Avatar';
 import './PromptDetail.css';
 
 export default function PromptDetail() {
@@ -201,7 +202,14 @@ export default function PromptDetail() {
           <div className="prompt-detail__author">
             {prompt.author?.userId ? (
               <Link to={`/profile/${prompt.author.userId}`} className="prompt-detail__author-link">
-                <img src={prompt.author.avatar} alt={prompt.author.name} className="prompt-detail__author-avatar" />
+                <Avatar
+                  src={prompt.author.avatar}
+                  alt={prompt.author.name}
+                  name={prompt.author.name}
+                  seed={prompt.author.userId || prompt.author.name}
+                  className="prompt-detail__author-avatar"
+                  iconSize={22}
+                />
                 <div>
                   <div className="prompt-detail__author-name">{prompt.author.name}</div>
                   <div className="prompt-detail__author-meta">{t('promptDetail.authorPrompts', { count: prompt.author.promptCount })}</div>
@@ -209,7 +217,14 @@ export default function PromptDetail() {
               </Link>
             ) : (
               <>
-                <img src={prompt.author.avatar} alt={prompt.author.name} className="prompt-detail__author-avatar" />
+                <Avatar
+                  src={prompt.author.avatar}
+                  alt={prompt.author.name}
+                  name={prompt.author.name}
+                  seed={prompt.author.userId || prompt.author.name}
+                  className="prompt-detail__author-avatar"
+                  iconSize={22}
+                />
                 <div>
                   <div className="prompt-detail__author-name">{prompt.author.name}</div>
                   <div className="prompt-detail__author-meta">{t('promptDetail.authorPrompts', { count: prompt.author.promptCount })}</div>

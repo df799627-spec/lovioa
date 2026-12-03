@@ -1,0 +1,73 @@
+/* ============================================================
+   Admin Panel 语义化 token 层
+   ------------------------------------------------------------
+   在全局 token（src/index.css）之上再抽一层 admin 语义变量，
+   页面只消费语义变量，不直接消费原始色值。
+   这样换肤 / 调密度 / 改品牌色只需要动这一个文件。
+   ============================================================ */
+
+.admin-entry {
+  /* ---- 表面层级（从低到高） ---- */
+  --admin-surface-sunken: var(--color-workspace-bg);
+  --admin-surface: var(--color-workspace-panel);
+  --admin-surface-raised: var(--color-bg-elevated);
+  --admin-surface-hover: var(--color-workspace-hover);
+  --admin-surface-input: var(--color-workspace-input);
+  --admin-surface-muted: color-mix(in srgb, var(--color-brand-text) 5%, transparent);
+
+  /* ---- 描边 ---- */
+  --admin-border: var(--color-workspace-border);
+  --admin-border-subtle: var(--color-border-subtle);
+  --admin-border-strong: var(--color-border-strong);
+
+  /* ---- 文本 ---- */
+  --admin-text: var(--color-brand-text);
+  --admin-text-secondary: var(--color-workspace-secondary);
+  --admin-text-tertiary: var(--color-text-tertiary);
+
+  /* ---- 强调色 ---- */
+  --admin-accent: var(--color-accent);
+  --admin-accent-hover: var(--color-accent-hover);
+  --admin-accent-contrast: var(--color-accent-contrast);
+  --admin-accent-muted: var(--color-brand-sidebar-active);
+
+  /* ---- 语义状态色 ---- */
+  --admin-success: var(--color-status-success);
+  --admin-success-muted: var(--color-status-success-muted);
+  --admin-success-border: var(--color-status-success-border);
+  --admin-warning: var(--color-status-warning);
+  --admin-warning-muted: var(--color-status-warning-muted);
+  --admin-warning-border: var(--color-status-warning-border);
+  --admin-danger: var(--color-status-danger);
+  --admin-danger-muted: var(--color-status-danger-muted);
+  --admin-danger-border: var(--color-status-danger-border);
+  --admin-danger-solid: var(--color-status-danger-solid);
+  --admin-info: var(--color-status-info);
+  --admin-info-muted: var(--color-status-info-muted);
+  --admin-info-border: var(--color-status-info-border);
+  --admin-neutral: var(--color-status-neutral);
+  --admin-neutral-muted: var(--color-status-neutral-muted);
+
+  /* ---- 布局尺寸 ---- */
+  --admin-sidebar-w: 232px;
+  --admin-sidebar-w-collapsed: 64px;
+  --admin-header-h: 56px;
+  --admin-content-max: 1600px;
+
+  /* ---- 状态色语义映射（badge / status 用） ---- */
+  --admin-tone-success: var(--color-status-success);
+  --admin-tone-success-bg: var(--color-status-success-muted);
+  --admin-tone-warning: var(--color-status-warning);
+  --admin-tone-warning-bg: var(--color-status-warning-muted);
+  --admin-tone-danger: var(--color-status-danger);
+  --admin-tone-danger-bg: var(--color-status-danger-muted);
+  --admin-tone-info: var(--color-status-info);
+  --admin-tone-info-bg: var(--color-status-info-muted);
+  --admin-tone-neutral: var(--color-status-neutral);
+  --admin-tone-neutral-bg: var(--color-status-neutral-muted);
+  --admin-tone-accent: var(--color-accent);
+  --admin-tone-accent-bg: var(--color-accent-muted);
+
+  /* ---- 焦点环 ---- */
+  --admin-focus-ring: 0 0 0 2px var(--admin-surface), 0 0 0 4px var(--admin-accent);
+}

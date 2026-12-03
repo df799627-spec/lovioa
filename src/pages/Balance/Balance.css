@@ -627,3 +627,175 @@
     width: 100%;
   }
 }
+
+/* ── Payment surface polish ─────────────────────────────── */
+.balance-page__inner {
+  max-width: 1120px;
+}
+
+.balance-page__header {
+  margin-bottom: var(--space-7);
+}
+
+.balance-page__balance {
+  padding-bottom: var(--space-6);
+  border-bottom-color: color-mix(in oklab, var(--color-text) 72%, var(--color-border));
+}
+
+.balance-page__balance-amount {
+  font-size: clamp(3.2rem, 7vw, 5.4rem);
+}
+
+.balance-page__section {
+  margin-bottom: var(--space-10);
+}
+
+.balance-page__section-head,
+.balance-page__top-up-head {
+  margin-bottom: var(--space-4);
+}
+
+.balance-page__section-title {
+  font-size: clamp(1.35rem, 2.4vw, 1.8rem);
+}
+
+.balance-page__amounts {
+  gap: 18px;
+}
+
+.balance-page__amount-btn {
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--transition-base),
+    background-color var(--transition-base),
+    box-shadow var(--transition-base);
+}
+
+.balance-page__amount-btn:hover {
+  border-color: color-mix(in oklab, var(--color-accent) 42%, var(--color-border));
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card-hover);
+  transform: none;
+}
+
+.balance-page__amount-btn.active {
+  border-color: var(--color-accent);
+  background: color-mix(in oklab, var(--color-surface) 97%, var(--brand));
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-accent) 22%, transparent), var(--shadow-card);
+}
+
+.balance-page__amount-cover {
+  aspect-ratio: 2.25;
+}
+
+.balance-page__amount-cover img,
+.balance-page__amount-btn:hover .balance-page__amount-cover img {
+  transition: none;
+  transform: none;
+}
+
+.balance-page__amount-cover > span {
+  left: 9px;
+  bottom: 9px;
+  padding: 4px 8px;
+  background: rgba(25, 20, 16, 0.48);
+}
+
+.balance-page__amount-body {
+  gap: 5px;
+  padding: 16px;
+}
+
+.balance-page__amount-name em {
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface));
+  color: var(--color-accent);
+}
+
+.balance-page__amount-price {
+  font-size: 1.85rem;
+}
+
+.balance-page__checkout {
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--color-surface) 98%, var(--brand));
+  box-shadow: var(--shadow-card);
+}
+
+.balance-page__top-up-btn {
+  min-height: 50px;
+  border-radius: 10px;
+  box-shadow: 0 8px 20px color-mix(in oklab, var(--brand) 18%, transparent);
+  transition:
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.balance-page__top-up-btn:hover:not(:disabled) {
+  box-shadow: 0 10px 24px color-mix(in oklab, var(--brand) 24%, transparent);
+  transform: none;
+}
+
+.balance-page__info-grid {
+  gap: 18px;
+}
+
+.balance-page__info-card {
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--color-surface) 98%, var(--brand));
+  box-shadow: var(--shadow-card);
+}
+
+@media (max-width: 900px) {
+  .balance-page__inner {
+    max-width: 760px;
+  }
+}
+
+@media (max-width: 560px) {
+  .balance-page__inner {
+    max-width: 100%;
+  }
+
+  .balance-page__amount-cover {
+    aspect-ratio: 2.6;
+  }
+
+  .balance-page__checkout {
+    gap: 16px;
+  }
+}
+
+/* ── Video pricing reference ────────────────────────────── */
+.balance-page__video-summary {
+  gap: var(--space-8);
+  padding-bottom: var(--space-4);
+}
+
+.balance-page__video-summary-cell strong {
+  color: var(--color-text);
+}
+
+.balance-page__ledger {
+  border-top-color: var(--color-border);
+}
+
+.balance-page__ledger-head {
+  background: color-mix(in oklab, var(--color-surface) 96%, var(--brand));
+}
+
+.balance-page__video-model:hover {
+  background: var(--color-accent-bg);
+}
+
+.balance-page__video-model-capacity strong {
+  color: var(--color-accent);
+}
+
+.balance-page__video-notes {
+  gap: 6px 24px;
+  padding-top: 4px;
+}

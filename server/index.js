@@ -7,8 +7,7 @@ import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
-import { loadProjectEnv } from './env.js';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import {
   listPrompts,
   getPromptById,
@@ -17,21 +16,11 @@ import {
   deletePrompt,
   toggleLike,
   toggleSave,
-  getUserPromptPreferences,
-  importUserPromptPreferences,
   listHistory,
   getHistoryById,
   addHistory,
   deleteHistory,
   getStats,
-  listWorkspaceConversations,
-  upsertWorkspaceConversation,
-  importWorkspaceConversations,
-  deleteWorkspaceConversation,
-  WorkspaceConversationConflictError,
-  getWorkspaceState,
-  upsertWorkspaceState,
-  WorkspaceStateConflictError,
   createUser,
   getUserByEmail,
   getUserById,
@@ -99,6 +88,14 @@ import {
   deleteUserSessionByToken,
   deleteUserSessionsByUserId,
   cleanExpiredUserSessions,
+  listWorkspaceConversations,
+  upsertWorkspaceConversation,
+  importWorkspaceConversations,
+  deleteWorkspaceConversation,
+  WorkspaceConversationConflictError,
+  getWorkspaceState,
+  upsertWorkspaceState,
+  WorkspaceStateConflictError,
   // Editor batch functions
   advanceEditorItemFromStep1,
   advanceEditorItemFromStep2,
@@ -106,17 +103,19 @@ import {
   markEditorItemStep2Failed,
   getEditorBatchById,
   getEditorShowcaseItems,
-  normalizePublicMediaUrl,
-  normalizePublicModelName,
 } from './db/promptsRepo.js';
 import { db, rowToPrompt } from './db/promptsRepo.js';
 import {
-  ensureAgentRunTables,
-  getAgentRunArtifact,
+  createAgentRunShare,
+  getAgentRunShowcaseReplay,
+  getAgentRunShowcaseStatus,
   getAgentRunForUser,
+  getAgentRunShareReplay,
   getLatestAgentRunCheckpoint,
+  listAgentRunShowcaseVideos,
   listAgentRunArtifacts,
-  listAgentRunEvents,
+  listAgentRunReplay,
+  setAgentRunShowcase,
 } from './db/agentRepo.js';
 import {
   listUsers,
@@ -127,13 +126,13 @@ import {
   getUserStats,
   updateUserAdmin,
   deleteUser,
-  sanitizePublicMetadata,
 } from './db/promptsRepo.js';
 import { startGenQueueWorker } from './services/genQueueWorker.js';
 import { startRemoteSyncWorker } from './services/remoteSyncWorker.js';
 import { startHeartbeatWorker } from './services/heartbeatWorker.js';
 import { startEditorBatchWorker } from './services/editorBatchWorker.js';
 import { sendPasswordResetEmail } from './services/emailService.js';
+import { inspectAgentUpload } from './services/agentFiles.js';
 import { err, detectLang } from './i18n/index.js';
 import {
   ensureSkillTables,
@@ -141,9 +140,15 @@ import {
   updateSkill, deleteSkill, toggleSkillLike, incrementSkillInstall,
   getSkillStats, adminListSkills,
 } from './db/skillRepo.js';
-import { uploadBuffer, isStorageConfigured } from './services/cloudStorage.js';
-import { persistMediaUrl } from './services/mediaStorage.js';
-import { extractVideoTailFrame } from './services/videoTailFrame.js';
+import {
+  ensureStyleTables,
+  listStyles,
+  countStyles,
+  getStyleById,
+  getStyleBySlug,
+  getStyleStats,
+} from './db/styleRepo.js';
+import { uploadBuffer, isStorageConfigured, resolveImageUrl } from './services/cloudStorage.js';
 import { tagPromptsInParallel } from './services/taggingService.js';
 import { resolveGeoLocationFromRequest } from './services/geoip.js';
 import { normalizeGenerationCategory } from './services/categoryPromptBlueprints.js';
@@ -154,21 +159,38 @@ import {
   getCreativeVideoTaskStatus,
   isCreativeAgentId,
   runCreativeAgent,
-  sanitizeCreativeAgentError,
-  sanitizeCreativeAgentPayload,
 } from './services/creativeAgent.js';
+import { extractVideoTailFrame } from './services/videoTailFrame.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, '..');
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const SALT_ROUNDS = 12;
 
-loadProjectEnv();
+function loadEnvFile(filePath) {
+  if (!existsSync(filePath)) return;
+  const content = readFileSync(filePath, 'utf-8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIndex = line.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (!process.env[key]) process.env[key] = value;
+  }
+}
+
+loadEnvFile(path.join(ROOT_DIR, '.env'));
+loadEnvFile(path.join(__dirname, '.env'));
 
 const PORT = Number(process.env.PORT || 3001);
 const APP_BASE_URL = String(process.env.APP_BASE_URL || '').trim();
-const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || 'https://api.openai.com/v1';
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
+const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || process.env.VITE_OPENAI_API_BASE_URL || 'https://api.openai.com/v1';
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY || process.env.VITE_OPENAI_API_KEY || '';
 const OPENAI_IMAGE_MODEL_KEYS = process.env.OPENAI_IMAGE_MODEL_KEYS || '';
 const NANO_IMAGE_PROXY_URL = process.env.NANO_IMAGE_PROXY_URL || '';
 const GEN_FAST_API_BASE_URL = process.env.GEN_FAST_API_BASE_URL || '';
@@ -240,26 +262,26 @@ function normalizeGenerationOptions(model, rawOptions) {
   const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
   const referenceAssetId = String(options.referenceAssetId || '').trim().slice(0, 160);
   const referenceAssetIds = Array.isArray(options.referenceAssetIds)
-    ? [...new Set(options.referenceAssetIds.map(value => String(value || '').trim()).filter(Boolean))]
+    ? [...new Set(options.referenceAssetIds.map(value => String(value || '').trim()).filter(Boolean))].slice(0, 12)
     : [];
+  const referenceImageUrls = Array.isArray(options.referenceImageUrls)
+    ? [...new Set(options.referenceImageUrls.map(value => String(value || '').trim()).filter(Boolean))].slice(0, 12)
+    : [];
+  const conversationId = String(options.conversationId || '').trim().slice(0, 160);
   const storyboardId = String(options.storyboardId || '').trim().slice(0, 160);
   const storyboardShotIds = Array.isArray(options.storyboardShotIds)
-    ? [...new Set(options.storyboardShotIds.map(value => String(value || '').trim()).filter(Boolean))]
+    ? [...new Set(options.storyboardShotIds.map(value => String(value || '').trim()).filter(Boolean))].slice(0, 24)
     : [];
   const storyboardShotId = String(options.storyboardShotId || '').trim().slice(0, 160);
-  const conversationId = String(options.conversationId || '').trim().slice(0, 160);
-  const taskId = String(options.taskId || '').trim().slice(0, 160);
-  const forceNew = Boolean(options.forceNew || options.allowDuplicate);
   if (!GEMINI_PRO_MODELS.has(modelKey) && !GEMINI_FLASH_MODELS.has(modelKey)) {
     return {
       ...(referenceAssetId ? { referenceAssetId } : {}),
       ...(referenceAssetIds.length > 0 ? { referenceAssetIds } : {}),
+      ...(referenceImageUrls.length > 0 ? { referenceImageUrls } : {}),
+      ...(conversationId ? { conversationId } : {}),
       ...(storyboardId ? { storyboardId } : {}),
       ...(storyboardShotIds.length > 0 ? { storyboardShotIds } : {}),
       ...(storyboardShotId ? { storyboardShotId } : {}),
-      ...(conversationId ? { conversationId } : {}),
-      ...(taskId ? { taskId } : {}),
-      ...(forceNew ? { forceNew: true } : {}),
     };
   }
 
@@ -278,12 +300,11 @@ function normalizeGenerationOptions(model, rawOptions) {
     imageSize: imageSizes.has(imageSize) ? imageSize : '1K',
     referenceAssetId,
     referenceAssetIds,
+    referenceImageUrls,
+    ...(conversationId ? { conversationId } : {}),
     storyboardId,
     storyboardShotIds,
     storyboardShotId,
-    ...(conversationId ? { conversationId } : {}),
-    ...(taskId ? { taskId } : {}),
-    ...(forceNew ? { forceNew: true } : {}),
   };
 }
 
@@ -449,7 +470,7 @@ const R2_CONFIGURED = Boolean(!S4_CONFIGURED && process.env.R2_ACCOUNT_ID && pro
 const STORAGE_CONFIGURED = isStorageConfigured();
 
 const storage = STORAGE_CONFIGURED
-  ? multer.memoryStorage()  // buffer → S4/R2 directly
+  ? multer.memoryStorage()  // buffer → configured object storage directly
   : multer.diskStorage({
       destination: (req, file, cb) => cb(null, UPLOADS_DIR),
       filename: (req, file, cb) => cb(null, `${uuidv4()}${path.extname(file.originalname).toLowerCase() || '.jpg'}`),
@@ -457,10 +478,7 @@ const storage = STORAGE_CONFIGURED
 const upload = multer({
   storage,
   limits: { fileSize: 60 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')) cb(null, true);
-    else cb(new Error('Only image or video files are allowed'));
-  },
+  fileFilter: (req, file, cb) => cb(null, true),
 });
 
 function pickFastImageUrl(payload) {
@@ -519,14 +537,10 @@ function normalizePersistedImageUrl(imageUrl, fallbackPrefix = 'gen') {
 }
 
 async function persistGeneratedImageUrl(imageUrl, keyPrefix = 'generated') {
-  const value = String(imageUrl || '').trim();
-  if (!value) return '';
-  if (value.startsWith('/uploads/')) return value;
-  return persistMediaUrl(value, {
-    kind: 'image',
-    keyPrefix,
-    allowConfiguredImageProviderHost: true,
-  });
+  const normalized = normalizePersistedImageUrl(imageUrl, keyPrefix);
+  if (normalized) return normalized;
+  if (!String(imageUrl || '').startsWith('data:')) return String(imageUrl || '').trim();
+  return '';
 }
 
 function pickFastTaskId(payload) {
@@ -1124,11 +1138,7 @@ app.get('/api/users/:id', (req, res) => {
 
 app.get('/api/users/:id/prompts', (req, res) => {
   try {
-    const viewer = getCurrentUserOptional(req);
-    const prompts = listPrompts({
-      authorUserId: req.params.id,
-      viewerUserId: viewer?.id,
-    });
+    const prompts = listPrompts({ authorUserId: req.params.id });
     res.json({ prompts, total: prompts.length });
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
@@ -1145,17 +1155,34 @@ app.post('/api/users/onboarding', requireAuth, (req, res) => {
 // ─── Prompts ────────────────────────────────────────────────────────────────
 app.get('/api/prompts', (req, res) => {
   try {
-    const { category, search, sort } = req.query;
-    const limit = Number(req.query.limit || 120);
-    const offset = Number(req.query.offset || 0);
-    const viewer = getCurrentUserOptional(req);
-    const prompts = listPrompts({
+    const {
       category,
       search,
       sort,
+      exploreCategory,
+      exploreSubcategory,
+    } = req.query;
+    const limit = Number(req.query.limit || 120);
+    const offset = Number(req.query.offset || 0);
+    const hasExploreMetadata = exploreCategory && exploreCategory !== 'featured'
+      ? db.prepare(`
+        SELECT COUNT(1) AS c
+        FROM prompts
+        WHERE json_extract(
+          CASE WHEN json_valid(extra_data) THEN extra_data ELSE '{}' END,
+          '$.exploreCategory'
+        ) = ?
+      `).get(String(exploreCategory))?.c > 0
+      : true;
+    const useLegacyExploreFallback = exploreCategory === 'ecommerce' && !hasExploreMetadata;
+    const prompts = listPrompts({
+      category: useLegacyExploreFallback ? 'Ecommerce' : category,
+      search,
+      sort,
+      exploreCategory: useLegacyExploreFallback ? '' : exploreCategory,
+      exploreSubcategory,
       limit,
       offset,
-      viewerUserId: viewer?.id,
     });
     const totalWhere = [];
     const totalParams = {};
@@ -1166,6 +1193,23 @@ app.get('/api/prompts', (req, res) => {
     if (search && String(search).trim()) {
       totalWhere.push('(LOWER(prompt) LIKE @totalQuery OR LOWER(prompt_zh) LIKE @totalQuery OR LOWER(tags_json) LIKE @totalQuery OR LOWER(category) LIKE @totalQuery OR LOWER(author_name) LIKE @totalQuery)');
       totalParams.totalQuery = `%${String(search).toLowerCase()}%`;
+    }
+    if (useLegacyExploreFallback) {
+      totalWhere.push('category = @totalLegacyExploreCategory');
+      totalParams.totalLegacyExploreCategory = 'Ecommerce';
+    } else if (exploreCategory && exploreCategory !== 'featured') {
+      totalWhere.push(`json_extract(
+        CASE WHEN json_valid(extra_data) THEN extra_data ELSE '{}' END,
+        '$.exploreCategory'
+      ) = @totalExploreCategory`);
+      totalParams.totalExploreCategory = String(exploreCategory);
+    }
+    if (exploreSubcategory && exploreSubcategory !== 'all') {
+      totalWhere.push(`json_extract(
+        CASE WHEN json_valid(extra_data) THEN extra_data ELSE '{}' END,
+        '$.exploreSubcategory'
+      ) = @totalExploreSubcategory`);
+      totalParams.totalExploreSubcategory = String(exploreSubcategory);
     }
     const total = db.prepare(`
       SELECT COUNT(1) AS c
@@ -1181,8 +1225,7 @@ app.get('/api/prompts', (req, res) => {
 
 app.get('/api/prompts/:id', (req, res) => {
   try {
-    const viewer = getCurrentUserOptional(req);
-    const prompt = getPromptById(req.params.id, viewer?.id);
+    const prompt = getPromptById(req.params.id);
     if (!prompt) return res.status(404).json(err(req, 'prompt.notFound'));
     res.json(prompt);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
@@ -1202,8 +1245,7 @@ app.get('/api/generated-images', (req, res) => {
   try {
     // Backward-compatible alias: unified source is /api/prompts.
     const { category, search, sort } = req.query;
-    const viewer = getCurrentUserOptional(req);
-    const prompts = listPrompts({ category, search, sort, viewerUserId: viewer?.id });
+    const prompts = listPrompts({ category, search, sort });
     res.json({ prompts, total: prompts.length });
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
@@ -1214,7 +1256,7 @@ function canEditPrompt(currentUser, prompt) {
   return String(prompt.author?.userId || '') === String(currentUser.id || '');
 }
 
-app.post('/api/prompts', requireAuth, async (req, res) => {
+app.post('/api/prompts', requireAuth, (req, res) => {
   try {
     const { imageUrl, prompt, tags, category } = req.body;
     if (!prompt?.trim() || prompt.trim().length < 10) {
@@ -1222,7 +1264,7 @@ app.post('/api/prompts', requireAuth, async (req, res) => {
     }
     const newPrompt = {
       id: uuidv4(),
-      imageUrl: await persistGeneratedImageUrl(imageUrl, 'prompt'),
+      imageUrl: normalizePersistedImageUrl(imageUrl, 'prompt'),
       prompt: prompt.trim(),
       author: {
         name: req.currentUser.username || 'Anonymous',
@@ -1241,9 +1283,9 @@ app.post('/api/prompts', requireAuth, async (req, res) => {
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
-app.put('/api/prompts/:id', requireAuth, async (req, res) => {
+app.put('/api/prompts/:id', requireAuth, (req, res) => {
   try {
-    const existing = getPromptById(req.params.id, req.currentUser.id);
+    const existing = getPromptById(req.params.id);
     if (!existing) return res.status(404).json(err(req, 'prompt.notFound'));
     if (!canEditPrompt(req.currentUser, existing)) {
       return res.status(403).json({ error: 'Forbidden' });
@@ -1251,7 +1293,7 @@ app.put('/api/prompts/:id', requireAuth, async (req, res) => {
 
     const { imageUrl, prompt, tags, category } = req.body;
     const updates = {};
-    if (imageUrl !== undefined) updates.imageUrl = await persistGeneratedImageUrl(imageUrl, 'prompt');
+    if (imageUrl !== undefined) updates.imageUrl = normalizePersistedImageUrl(imageUrl, 'prompt');
     if (prompt !== undefined) {
       if (!prompt?.trim() || prompt.trim().length < 10) {
         return res.status(400).json(err(req, 'prompt.required'));
@@ -1265,49 +1307,25 @@ app.put('/api/prompts/:id', requireAuth, async (req, res) => {
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
-app.post('/api/prompts/:id/like', requireAuth, (req, res) => {
+app.post('/api/prompts/:id/like', (req, res) => {
   try {
-    const updated = toggleLike(req.params.id, req.currentUser.id);
+    const updated = toggleLike(req.params.id);
     if (!updated) return res.status(404).json(err(req, 'prompt.notFound'));
     res.json(updated);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
-app.post('/api/prompts/:id/save', requireAuth, (req, res) => {
+app.post('/api/prompts/:id/save', (req, res) => {
   try {
-    const updated = toggleSave(req.params.id, req.currentUser.id);
+    const updated = toggleSave(req.params.id);
     if (!updated) return res.status(404).json(err(req, 'prompt.notFound'));
     res.json(updated);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
-});
-
-app.get('/api/me/prompt-preferences', requireAuth, (req, res) => {
-  try {
-    return res.json(getUserPromptPreferences(req.currentUser.id));
-  } catch (err2) {
-    console.error('[api/me/prompt-preferences] error:', err2);
-    return res.status(500).json(err(req, 'common.internalError'));
-  }
-});
-
-app.post('/api/me/prompt-preferences/import', requireAuth, (req, res) => {
-  try {
-    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? req.body
-      : {};
-    return res.json(importUserPromptPreferences(req.currentUser.id, {
-      likedIds: body.likedIds,
-      savedIds: body.savedIds,
-    }));
-  } catch (err2) {
-    console.error('[api/me/prompt-preferences/import] error:', err2);
-    return res.status(500).json(err(req, 'common.internalError'));
-  }
 });
 
 app.delete('/api/prompts/:id', requireAuth, (req, res) => {
   try {
-    const existing = getPromptById(req.params.id, req.currentUser.id);
+    const existing = getPromptById(req.params.id);
     if (!existing) return res.status(404).json(err(req, 'prompt.notFound'));
     if (!canEditPrompt(req.currentUser, existing)) {
       return res.status(403).json({ error: 'Forbidden' });
@@ -1333,14 +1351,21 @@ app.post('/api/upload', upload.single('image'), async (req, res) => {
       // Legacy: serve from local disk (backward compatible)
       url = `/uploads/${req.file.filename}`;
     }
-    res.json({ url });
-  } catch (uploadError) {
-    console.error('[upload] error:', uploadError);
+    const agentFile = await inspectAgentUpload(req.file);
+    res.json({
+      url,
+      name: req.file.originalname || req.file.filename || 'uploaded-file',
+      mimeType: req.file.mimetype || 'application/octet-stream',
+      size: Number(req.file.size || req.file.buffer?.length || 0),
+      ...agentFile,
+    });
+  } catch (err2) {
+    console.error('[upload] error:', err2);
     res.status(500).json(err(req, 'upload.failed'));
   }
 });
 
-// ─── Generation Queue ─
+// ─── Generation Queue ───────────────────────────────────────────────────────
 app.post('/api/gen/jobs', requireAuth, async (req, res) => {
   try {
     const {
@@ -1385,7 +1410,9 @@ app.post('/api/gen/jobs', requireAuth, async (req, res) => {
       return res.status(503).json(err(req, 'gen.moderationUnavailable'));
     }
 
-    const isFastPath = shouldUseFastPath({ model, quality });
+    const hasMultipleReferenceImages = Array.isArray(normalizedGenerationOptions.referenceImageUrls)
+      && normalizedGenerationOptions.referenceImageUrls.length > 1;
+    const isFastPath = !hasMultipleReferenceImages && shouldUseFastPath({ model, quality });
     const job = enqueueGenJob({
       userId: effectiveUserId,
       mode,
@@ -1419,7 +1446,17 @@ app.post('/api/gen/jobs', requireAuth, async (req, res) => {
             referenceImageUrl,
             signal: controller.signal,
           });
-          // Persist fast-path images locally or in object storage before exposing them.
+          // Persist fast-path images to our own storage so history links do not expire.
+          if (STORAGE_CONFIGURED && imageUrl && imageUrl.trim()) {
+            try {
+              imageUrl = await resolveImageUrl(imageUrl, `generated/${job.id}_${uuidv4()}.png`);
+            } catch (uploadErr) {
+              console.warn(`[fast-path] storage upload failed for job=${job.id}:`, uploadErr?.message || uploadErr);
+              // Do NOT fall back to the original URL if it looks like a transient failure.
+              // Keep the original URL so the job record reflects reality.
+              if (!imageUrl.startsWith('http') && !imageUrl.startsWith('data:')) imageUrl = '';
+            }
+          }
           imageUrl = await persistGeneratedImageUrl(imageUrl, `gen-${job.id}`);
 
           if (!imageUrl || !imageUrl.trim()) {
@@ -1452,7 +1489,7 @@ app.post('/api/gen/jobs', requireAuth, async (req, res) => {
       });
     }
 
-    res.status(201).json(toPublicGenerationJob(job));
+    res.status(201).json(job);
   } catch (err2) {
     if (String(err2.message || err2) === 'INSUFFICIENT_CREDITS') {
       return res.status(402).json(err(req, 'billing.creditsRequired'));
@@ -1460,155 +1497,6 @@ app.post('/api/gen/jobs', requireAuth, async (req, res) => {
     res.status(500).json(err(req, 'gen.enqueueFailed'));
   }
 });
-
-function toPublicGenerationJob(job) {
-  if (!job || typeof job !== 'object') return job;
-
-  const publicJob = {
-    id: job.id,
-    userId: job.userId,
-    mode: job.mode,
-    model: normalizePublicModelName(job.model),
-    size: job.size,
-    quality: job.quality,
-    generationOptions: {},
-    prompt: job.prompt,
-    promptZh: job.promptZh || '',
-    negativePrompt: job.negativePrompt || '',
-    referenceImageUrl: '',
-    publishToPrompts: !!job.publishToPrompts,
-    status: job.status,
-    editStrength: job.editStrength,
-    attemptCount: job.attemptCount,
-    maxAttempts: job.maxAttempts,
-    queuedAt: job.queuedAt,
-    nextRetryAt: job.nextRetryAt,
-    lastError: '',
-    resultImageUrl: '',
-    latencyMs: Number(job.latencyMs || 0),
-    isHeartbeat: !!job.isHeartbeat,
-    heartbeatRunId: job.heartbeatRunId || '',
-    heartbeatKind: job.heartbeatKind || '',
-    heartbeatCategory: job.heartbeatCategory || '',
-    priority: Number(job.priority || 0),
-    dedupKey: job.dedupKey || '',
-    category: job.category || '',
-    createdAt: job.createdAt,
-    updatedAt: job.updatedAt,
-    startedAt: job.startedAt,
-    finishedAt: job.finishedAt,
-  };
-  const rawGenerationOptions = job.generationOptions && typeof job.generationOptions === 'object'
-    ? job.generationOptions
-    : {};
-  const scalarOptionKeys = [
-    'aspectRatio',
-    'imageSize',
-    'referenceAssetId',
-    'storyboardId',
-    'storyboardShotId',
-    'conversationId',
-    'taskId',
-  ];
-  for (const key of scalarOptionKeys) {
-    if (rawGenerationOptions[key] !== undefined && rawGenerationOptions[key] !== null) {
-      publicJob.generationOptions[key] = String(rawGenerationOptions[key]).slice(0, 240);
-    }
-  }
-  for (const key of ['referenceAssetIds', 'storyboardShotIds']) {
-    if (Array.isArray(rawGenerationOptions[key])) {
-      publicJob.generationOptions[key] = [...new Set(
-        rawGenerationOptions[key]
-          .map(value => String(value || '').trim().slice(0, 240))
-          .filter(Boolean),
-      )];
-    }
-  }
-  if (rawGenerationOptions.forceNew === true) publicJob.generationOptions.forceNew = true;
-  publicJob.referenceImageUrl = normalizePublicResponseMediaUrl(job.referenceImageUrl, 'image');
-  publicJob.resultImageUrl = normalizePublicResponseMediaUrl(job.resultImageUrl, 'image');
-  publicJob.lastError = '';
-  return publicJob;
-}
-
-function normalizePublicResponseMediaUrl(value, type = 'image') {
-  const normalized = normalizePublicMediaUrl(value, type);
-  return normalized === '/image-placeholder.svg' ? '' : normalized;
-}
-
-function toAdminGenerationJob(job) {
-  const safeJob = toPublicGenerationJob(job);
-  if (safeJob?.status === 'failed') safeJob.lastError = '生成服务失败';
-  return safeJob;
-}
-
-function toPublicModerationItem(item) {
-  if (!item || typeof item !== 'object') return item;
-  const safeItem = sanitizePublicMetadata(item);
-  delete safeItem.providerName;
-  delete safeItem.providerDecision;
-  delete safeItem.raw;
-  safeItem.imageUrl = normalizePublicResponseMediaUrl(safeItem.imageUrl, 'image');
-  if ('historyImageUrl' in safeItem) {
-    safeItem.historyImageUrl = normalizePublicResponseMediaUrl(safeItem.historyImageUrl, 'image');
-  }
-  return safeItem;
-}
-
-function toPublicHeartbeatStats(stats) {
-  if (!stats || typeof stats !== 'object') return stats;
-  const coverage = stats.coverage && typeof stats.coverage === 'object'
-    ? { ...stats.coverage }
-    : undefined;
-  if (coverage) {
-    delete coverage.activeChannels;
-    delete coverage.inactiveChannels;
-  }
-  return {
-    since: stats.since,
-    sinceHours: stats.sinceHours,
-    overview: stats.overview,
-    channels: Array.isArray(stats.channels)
-      ? stats.channels.map(row => ({ ...row, channel: '生成服务' }))
-      : [],
-    recentErrors: Array.isArray(stats.recentErrors)
-      ? stats.recentErrors.map(row => ({
-          ...row,
-          channel: '生成服务',
-          lastError: row.lastError ? '生成服务失败' : '',
-        }))
-      : [],
-    failureReasons: Array.isArray(stats.failureReasons)
-      ? stats.failureReasons.map(row => ({
-          reason: row.reason || 'other_error',
-          count: Number(row.count || 0),
-        }))
-      : [],
-    ...(coverage ? { coverage } : {}),
-    alertSummary: stats.alertSummary && typeof stats.alertSummary === 'object'
-      ? stats.alertSummary
-      : { critical: 0, warning: 0, ok: 0 },
-  };
-}
-
-function toPublicHeartbeatRun(run) {
-  if (!run || typeof run !== 'object') return run;
-  return {
-    id: run.id,
-    kind: run.kind,
-    status: run.status,
-    plannedJobs: Number(run.plannedJobs || 0),
-    queuedJobs: Number(run.queuedJobs || 0),
-    succeededJobs: Number(run.succeededJobs || 0),
-    failedJobs: Number(run.failedJobs || 0),
-    generatedCategories: Array.isArray(run.generatedCategories) ? run.generatedCategories : [],
-    details: run.details && typeof run.details === 'object' ? run.details : {},
-    startedAt: run.startedAt,
-    finishedAt: run.finishedAt,
-    createdAt: run.createdAt,
-    updatedAt: run.updatedAt,
-  };
-}
 
 app.get('/api/gen/jobs', (req, res) => {
   try {
@@ -1619,7 +1507,7 @@ app.get('/api/gen/jobs', (req, res) => {
       ? (userId ? String(userId) : undefined)
       : currentUser.id;
     const jobs = listGenJobs({ status, userId: scopedUserId, limit: Number(limit || 50) });
-    res.json({ jobs: jobs.map(toPublicGenerationJob), total: jobs.length });
+    res.json({ jobs, total: jobs.length });
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -1632,7 +1520,7 @@ app.get('/api/gen/jobs/:id', (req, res) => {
     if (!currentUser.isAdmin && String(job.userId || '') !== String(currentUser.id)) {
       return res.status(404).json(err(req, 'gen.jobNotFound'));
     }
-    res.json(toPublicGenerationJob(job));
+    res.json(job);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -1647,7 +1535,7 @@ app.post('/api/gen/jobs/:id/requeue', (req, res) => {
     }
     const job = requeueGenJob(req.params.id);
     if (!job) return res.status(404).json(err(req, 'gen.jobNotFound'));
-    res.json(toPublicGenerationJob(job));
+    res.json(job);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -1662,7 +1550,7 @@ app.post('/api/gen/jobs/:id/cancel', (req, res) => {
     }
     const job = cancelGenJob(req.params.id);
     if (!job) return res.status(404).json(err(req, 'gen.jobNotFound'));
-    res.json(toPublicGenerationJob(job));
+    res.json(job);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -1690,8 +1578,7 @@ app.post('/api/moderation/check', async (req, res) => {
       sourcePrompt: String(sourcePrompt || ''),
       externalId: String(subjectId || ''),
     });
-    const publicCheck = toPublicModerationItem(check);
-    res.json(publicCheck);
+    res.json(check);
   } catch (err2) {
     if (err2?.status === 503) {
       return res.status(503).json(err(req, err2.errorKey || 'gen.moderationUnavailable'));
@@ -1777,163 +1664,73 @@ app.get('/api/agents', (_req, res) => {
   res.json({ agents: getCreativeAgentCatalog() });
 });
 
-app.get('/api/agent/runs/:runId', requireAuth, (req, res) => {
-  const run = listAgentRunEvents(req.params.runId, req.currentUser.id);
-  if (!run) return res.status(404).json({ error: 'Agent run not found' });
-  res.json(run);
-});
-
-app.get('/api/agent/runs/:runId/artifacts', requireAuth, (req, res) => {
-  const artifacts = listAgentRunArtifacts(req.params.runId, req.currentUser.id, {
-    type: req.query.type,
-    limit: req.query.limit,
-  });
-  if (!artifacts) return res.status(404).json({ error: 'Agent run not found' });
-  res.json({ artifacts });
-});
-
-app.get('/api/agent/runs/:runId/artifacts/:artifactId', requireAuth, (req, res) => {
-  const artifact = getAgentRunArtifact(
-    req.params.runId,
-    req.currentUser.id,
-    req.params.artifactId,
-  );
-  if (!artifact) return res.status(404).json({ error: 'Agent artifact not found' });
-  res.json({ artifact });
-});
-
-app.post('/api/agent/runs/:runId/resume', requireAuth, async (req, res) => {
-  const sourceRun = getAgentRunForUser(req.params.runId, req.currentUser.id);
-  if (!sourceRun) return res.status(404).json({ error: 'Agent run not found' });
-  if (sourceRun.status === 'running') {
-    return res.status(409).json({ error: 'Agent run is still running' });
-  }
-  const checkpoint = getLatestAgentRunCheckpoint(req.params.runId, req.currentUser.id);
-  if (!checkpoint) {
-    return res.status(409).json({ error: 'Agent run has no resumable checkpoint' });
-  }
-  if (!['before_model_request', 'after_tool_result'].includes(checkpoint.phase)) {
-    return res.status(409).json({
-      error: `Agent run stopped at a non-resumable boundary: ${checkpoint.phase}`,
-    });
-  }
-
-  const resumePrompt = String(
-    req.body?.prompt
-      || checkpoint.state?.prompt
-      || sourceRun.prompt
-      || '',
-  ).trim();
-  if (!resumePrompt) return res.status(400).json({ error: 'Agent resume prompt is empty' });
-
+app.get('/api/agent/video-capabilities', requireAuth, async (_req, res) => {
   try {
-    await enforcePromptModeration({
-      prompt: resumePrompt,
-      req,
-      userId: req.currentUser.id,
-      mode: 'agent',
-    });
-  } catch (modErr) {
-    if (modErr?.errorKey) {
-      return res.status(modErr.status || 400).json(err(req, modErr.errorKey));
-    }
-    console.error('[agent/resume] prompt screening failed:', modErr);
-    return res.status(503).json(err(req, 'gen.moderationUnavailable'));
-  }
-
-  res.set({
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-  });
-  res.flushHeaders?.();
-  const controller = new AbortController();
-  const abortOnDisconnect = () => {
-    if (!res.writableEnded && !controller.signal.aborted) {
-      const error = new Error('Agent resume cancelled: client disconnected');
-      error.name = 'AbortError';
-      error.code = 'AGENT_CANCELLED';
-      controller.abort(error);
-    }
-  };
-  req.once('aborted', abortOnDisconnect);
-  res.once('close', abortOnDisconnect);
-
-  try {
-    const result = await runCreativeAgent({
-      agentId: sourceRun.agentId,
-      prompt: resumePrompt,
-      context: checkpoint.state?.context || {},
-      maxSteps: req.body?.maxSteps,
-      user: req.currentUser,
-      request: req,
-      signal: controller.signal,
-      resumeFromRunId: sourceRun.id,
-      resumeState: checkpoint,
-      deps: {
-        enqueueGenJob,
-        enforcePromptModeration,
-        defaultModel: DEFAULT_MODEL,
-        defaultSize: DEFAULT_SIZE,
-        defaultQuality: DEFAULT_QUALITY,
-      },
-      onEvent: (event) => {
-        if (res.writableEnded) return;
-        if (event?.visibility !== 'user' || event.visible === false) return;
-        res.write(`data: ${JSON.stringify(sanitizeCreativeAgentPayload(event))}\n\n`);
-      },
-    });
-    if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify({
-        type: 'done',
-        visibility: 'user',
-        visible: true,
-        result: sanitizeCreativeAgentPayload(result),
-      })}\n\n`);
-      res.end('data: [DONE]\n\n');
-    }
+    const capabilities = await getCreativeVideoCapabilities();
+    // Capability data is shared by the configured video routes. Keep a short
+    // browser cache so remounts and page reloads do not repeat the probe.
+    res.set('Cache-Control', 'private, max-age=60, stale-while-revalidate=600');
+    res.json({ ok: true, capabilities });
   } catch (error) {
-    if (controller.signal.aborted) return;
-    console.error('[agent/resume] run failed:', error);
-    if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify({
-        type: 'error',
-        visibility: 'user',
-        visible: true,
-        error: sanitizeCreativeAgentError(error?.message || error || 'Agent resume failed'),
-      })}\n\n`);
-      res.end('data: [DONE]\n\n');
-    }
-  } finally {
-    req.removeListener('aborted', abortOnDisconnect);
-    res.removeListener('close', abortOnDisconnect);
-  }
-});
-
-app.get('/api/agent/video-capabilities', requireAuth, (_req, res) => {
-  try {
-    res.json({ ok: true, capabilities: getCreativeVideoCapabilities() });
-  } catch (error) {
-    const message = sanitizeCreativeAgentError(error?.message || error || '视频模型能力读取失败');
+    const message = String(error?.message || error || '视频模型能力读取失败');
     res.status(503).json({ error: message });
   }
 });
+
+const agentRateLimitMap = new Map();
+const agentRateLimitMaxValue = Number(process.env.AGENT_RATE_LIMIT_MAX || 12);
+const agentRateLimitWindowValue = Number(process.env.AGENT_RATE_LIMIT_WINDOW_MS || 10 * 60_000);
+const AGENT_RATE_LIMIT_MAX = Number.isFinite(agentRateLimitMaxValue)
+  ? Math.max(1, Math.floor(agentRateLimitMaxValue))
+  : 12;
+const AGENT_RATE_LIMIT_WINDOW_MS = Number.isFinite(agentRateLimitWindowValue)
+  ? Math.max(60_000, agentRateLimitWindowValue)
+  : 10 * 60_000;
+
+function checkAgentRateLimit(userId) {
+  const now = Date.now();
+  const key = String(userId || '');
+  const entry = agentRateLimitMap.get(key);
+  if (entry && now < entry.resetAt) {
+    if (entry.count >= AGENT_RATE_LIMIT_MAX) {
+      return Math.ceil((entry.resetAt - now) / 1000);
+    }
+    entry.count += 1;
+    return 0;
+  }
+  agentRateLimitMap.set(key, { count: 1, resetAt: now + AGENT_RATE_LIMIT_WINDOW_MS });
+  return 0;
+}
 
 app.post('/api/agent/video', requireAuth, async (req, res) => {
   try {
     const {
       prompt = '',
       model = '',
-      aspectRatio = '16:9',
+      aspectRatio,
       duration,
       resolution,
       referenceImageUrls = [],
+      referenceImageBindings = [],
+      referenceVideoUrls = [],
+      referenceAudioUrl = '',
     } = req.body || {};
     const normalizedPrompt = String(prompt || '').trim();
     if (!normalizedPrompt) return res.status(400).json({ error: 'Video prompt is required' });
     if (!Array.isArray(referenceImageUrls)) {
       return res.status(400).json({ error: 'referenceImageUrls must be an array' });
+    }
+    if (!Array.isArray(referenceImageBindings)) {
+      return res.status(400).json({ error: 'referenceImageBindings must be an array' });
+    }
+    if (!Array.isArray(referenceVideoUrls)) {
+      return res.status(400).json({ error: 'referenceVideoUrls must be an array' });
+    }
+
+    const retryAfterSeconds = checkAgentRateLimit(req.currentUser.id);
+    if (retryAfterSeconds > 0) {
+      res.set('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({ error: `视频调用过于频繁，请 ${retryAfterSeconds} 秒后再试` });
     }
 
     try {
@@ -1958,16 +1755,21 @@ app.post('/api/agent/video', requireAuth, async (req, res) => {
       duration,
       resolution,
       referenceImageUrls,
+      referenceImageBindings,
+      referenceVideoUrls,
+      referenceAudioUrl,
       user: req.currentUser,
     });
     return res.json(result);
   } catch (error) {
     console.error('[agent/video] failed:', error);
-    const message = sanitizeCreativeAgentError(error?.message || error || '视频任务提交失败');
+    const message = String(error?.message || error || '视频任务提交失败');
     const status = message === 'Authentication required'
       ? 401
       : message.includes('积分不足')
         ? 402
+      : message.includes('视频参考图引用绑定无效')
+        ? 400
       : message.includes('未配置')
         ? 503
         : 502;
@@ -1975,21 +1777,75 @@ app.post('/api/agent/video', requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/agent/video-tail-frame', requireAuth, async (req, res) => {
+  const videoUrl = String(req.body?.videoUrl || '').trim();
+  if (!videoUrl) return res.status(400).json({ error: '视频地址不能为空' });
+
+  try {
+    const frameBuffer = await extractVideoTailFrame(videoUrl);
+    const fileName = `tail-frame-${uuidv4()}.png`;
+    const url = STORAGE_CONFIGURED
+      ? await uploadBuffer(frameBuffer, `uploads/${fileName}`, 'image/png')
+      : (() => {
+        writeFileSync(path.join(UPLOADS_DIR, fileName), frameBuffer);
+        return `/uploads/${fileName}`;
+      })();
+
+    return res.json({
+      url,
+      mimeType: 'image/png',
+      sourceVideoUrl: videoUrl,
+    });
+  } catch (error) {
+    console.error('[agent/video-tail-frame] failed:', error);
+    const message = String(error?.message || error || '视频尾帧提取失败');
+    const status = /地址无效|协议不受支持|来源不受支持/.test(message) ? 400 : 502;
+    return res.status(status).json({ error: message });
+  }
+});
+
+function startAgentSseHeartbeat(res) {
+  const intervalId = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) {
+      res.write(': heartbeat\n\n');
+    }
+  }, 15000);
+  intervalId.unref?.();
+  return () => clearInterval(intervalId);
+}
+
 app.post('/api/agent/run', requireAuth, async (req, res) => {
-  let agentAbortController = null;
-  let detachAgentAbortHandlers = () => {};
+  const runAbortController = new AbortController();
+  let runSettled = false;
+  let stopHeartbeat = () => {};
+  const abortDisconnectedRun = () => {
+    if (!runSettled && !runAbortController.signal.aborted) {
+      runAbortController.abort();
+    }
+  };
+  const cleanupAgentRun = () => {
+    runSettled = true;
+    res.off('close', abortDisconnectedRun);
+    stopHeartbeat();
+  };
   try {
     const {
       agentId = 'creative-agent',
       prompt = '',
       context = {},
       history = [],
-      maxSteps = 10000,
+      maxSteps = 4,
     } = req.body || {};
     const normalizedPrompt = String(prompt || '').trim();
     if (!normalizedPrompt) return res.status(400).json({ error: 'Agent prompt is required' });
     if (!isCreativeAgentId(agentId)) {
       return res.status(400).json({ error: 'Unsupported agent' });
+    }
+
+    const retryAfterSeconds = checkAgentRateLimit(req.currentUser.id);
+    if (retryAfterSeconds > 0) {
+      res.set('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({ error: `Agent 调用过于频繁，请 ${retryAfterSeconds} 秒后再试` });
     }
 
     try {
@@ -2001,13 +1857,16 @@ app.post('/api/agent/run', requireAuth, async (req, res) => {
       });
     } catch (modErr) {
       if (modErr?.errorKey) {
+        cleanupAgentRun();
         return res.status(modErr.status || 400).json(err(req, modErr.errorKey));
       }
       console.error('[agent] prompt screening failed:', modErr);
+      cleanupAgentRun();
       return res.status(503).json(err(req, 'gen.moderationUnavailable'));
     }
 
-    // SSE 流式响应：每个工具步骤实时推送 AI 摘要，最后推送 done。
+    // 只有通过限流和审核后才切换到 SSE，避免后面再调用普通 JSON 响应时
+    // 触发 ERR_HTTP_HEADERS_SENT。
     res.set({
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -2015,22 +1874,8 @@ app.post('/api/agent/run', requireAuth, async (req, res) => {
       'X-Accel-Buffering': 'no',
     });
     res.flushHeaders?.();
-
-    agentAbortController = new AbortController();
-    const abortOnDisconnect = () => {
-      if (!res.writableEnded && !agentAbortController.signal.aborted) {
-        const error = new Error('Agent run cancelled: client disconnected');
-        error.name = 'AbortError';
-        error.code = 'AGENT_CANCELLED';
-        agentAbortController.abort(error);
-      }
-    };
-    req.once('aborted', abortOnDisconnect);
-    res.once('close', abortOnDisconnect);
-    detachAgentAbortHandlers = () => {
-      req.removeListener('aborted', abortOnDisconnect);
-      res.removeListener('close', abortOnDisconnect);
-    };
+    res.once('close', abortDisconnectedRun);
+    stopHeartbeat = startAgentSseHeartbeat(res);
 
     const result = await runCreativeAgent({
       agentId,
@@ -2040,7 +1885,7 @@ app.post('/api/agent/run', requireAuth, async (req, res) => {
       maxSteps,
       user: req.currentUser,
       request: req,
-      signal: agentAbortController.signal,
+      signal: runAbortController.signal,
       deps: {
         enqueueGenJob,
         enforcePromptModeration,
@@ -2048,25 +1893,25 @@ app.post('/api/agent/run', requireAuth, async (req, res) => {
         defaultSize: DEFAULT_SIZE,
         defaultQuality: DEFAULT_QUALITY,
       },
+      onRunId: (runId) => {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'run', runId })}\n\n`);
+        }
+      },
       onEvent: (event) => {
         if (res.writableEnded) return;
-        if (event?.visibility !== 'user' || event.visible === false) return;
-        res.write(`data: ${JSON.stringify(sanitizeCreativeAgentPayload(event))}\n\n`);
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
       },
     });
     if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify({
-        type: 'done',
-        visibility: 'user',
-        visible: true,
-        result: sanitizeCreativeAgentPayload(result),
-      })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'done', result })}\n\n`);
       res.end('data: [DONE]\n\n');
     }
+    cleanupAgentRun();
   } catch (err2) {
-    if (agentAbortController?.signal.aborted) return;
+    cleanupAgentRun();
     console.error('[agent] run failed:', err2);
-    const message = sanitizeCreativeAgentError(err2?.message || err2 || 'Agent run failed');
+    const message = String(err2?.message || err2 || 'Agent run failed');
     const status = message === 'Authentication required'
       ? 401
       : message.includes('积分不足')
@@ -2074,73 +1919,244 @@ app.post('/api/agent/run', requireAuth, async (req, res) => {
       : message === 'AI service not configured'
         ? 503
         : 502;
-    if (res.headersSent) {
+    const friendly = message === 'Authentication required'
+      ? '登录状态已过期，请重新登录'
+      : message.includes('积分不足')
+        ? message
+      : message === 'AI service not configured'
+        ? 'AI 服务还没有配置好，请联系管理员'
+      : /Failed to fetch|NetworkError|aborted|timed out|timeout|fetch failed/i.test(message)
+        ? '网络或上游服务暂时不稳定，请稍后重试'
+      : '创作过程中遇到了问题，请稍后重试；如反复出现，请更换描述再试一次';
+    if (res.headersSent || res.writableEnded) {
       if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify({
-          type: 'error',
-          visibility: 'user',
-          visible: true,
-          error: message,
-          status,
-        })}\n\n`);
-        res.end();
+        res.write(`data: ${JSON.stringify({ type: 'error', error: friendly, status })}\n\n`);
+        res.end('data: [DONE]\n\n');
       }
       return;
     }
-    res.status(status).json({ error: message });
-  } finally {
-    detachAgentAbortHandlers();
+    res.status(status).json({ error: friendly });
   }
 });
 
-app.get('/api/agent/video-tasks/:jobId', requireAuth, async (req, res) => {
+app.get('/api/agent/runs/:runId', requireAuth, (req, res) => {
+  const run = getAgentRunForUser(req.params.runId, req.currentUser.id);
+  if (!run) return res.status(404).json({ error: 'Agent run not found' });
+
+  const resultArtifact = listAgentRunArtifacts(run.id, req.currentUser.id, {
+    type: 'run_result',
+    limit: 1,
+  })?.[0] || null;
+
+  return res.json({
+    run,
+    result: resultArtifact?.payload || null,
+  });
+});
+
+app.get('/api/agent/runs/:runId/replay', requireAuth, (req, res) => {
+  const replay = listAgentRunReplay(req.params.runId, req.currentUser.id);
+  if (!replay) return res.status(404).json({ error: 'Agent run not found' });
+
+  return res.json({
+    run: replay.run,
+    steps: replay.steps,
+    events: replay.events,
+    timeline: replay.timeline,
+    frames: replay.frames,
+    artifacts: replay.artifacts,
+    stats: replay.stats,
+    checkpoint: replay.checkpoint,
+    workspace: replay.workspace,
+  });
+});
+
+app.post('/api/agent/runs/:runId/share', requireAuth, (req, res) => {
   try {
-    const result = await getCreativeVideoTaskStatus({
-      jobId: req.params.jobId,
-      userId: req.currentUser.id,
+    const share = createAgentRunShare(req.params.runId, req.currentUser.id, {
+      expiresInDays: req.body?.expiresInDays,
     });
-    res.json(result);
+    if (!share) return res.status(404).json({ error: 'Agent run not found' });
+    return res.status(201).json({
+      ...share,
+      sharePath: `/share/${encodeURIComponent(share.token)}`,
+    });
   } catch (error) {
-    const message = sanitizeCreativeAgentError(error?.message || error || '视频任务查询失败');
-    const status = message.includes('不存在或已过期')
-      ? 404
-      : message.includes('无权访问')
-        ? 403
-        : 502;
-    res.status(status).json({ error: message });
+    console.error('[agent/share]', error);
+    return res.status(500).json({ error: '任务分享链接创建失败' });
   }
 });
 
-app.post('/api/agent/video-tail-frame', requireAuth, async (req, res) => {
-  try {
-    const videoUrl = String(req.body?.videoUrl || '').trim();
-    if (!videoUrl) return res.status(400).json({ error: '视频地址不能为空' });
+app.get('/api/agent/runs/:runId/showcase', requireAuth, (req, res) => {
+  const status = getAgentRunShowcaseStatus(req.params.runId, req.currentUser.id);
+  if (!status) return res.status(404).json({ error: 'Agent run not found' });
+  return res.json(status);
+});
 
-    const frame = await extractVideoTailFrame(videoUrl);
-    let url;
-    if (STORAGE_CONFIGURED) {
-      url = await uploadBuffer(frame, `uploads/${uuidv4()}-tail-frame.png`, 'image/png');
-    } else {
-      const filename = `${uuidv4()}-tail-frame.png`;
-      writeFileSync(path.join(UPLOADS_DIR, filename), frame);
-      url = `/uploads/${filename}`;
+app.post('/api/agent/runs/:runId/showcase', requireAuth, (req, res) => {
+  if (typeof req.body?.published !== 'boolean') {
+    return res.status(400).json({ error: 'published 必须是布尔值' });
+  }
+  try {
+    const status = setAgentRunShowcase(
+      req.params.runId,
+      req.currentUser.id,
+      req.body.published,
+    );
+    if (!status) return res.status(404).json({ error: 'Agent run not found' });
+    return res.json(status);
+  } catch (error) {
+    if (error?.message === '只有已完成且包含真实视频文件的任务才能发布到首页') {
+      return res.status(409).json({ error: error.message });
     }
-    return res.json({ url });
-  } catch (error) {
-    console.error('[agent/video-tail-frame] failed:', error);
-    return res.status(502).json({
-      error: sanitizeCreativeAgentError(error?.message || error || '视频尾帧提取失败'),
-    });
+    console.error('[agent/showcase]', error);
+    return res.status(500).json({ error: '首页作品发布失败' });
   }
 });
 
-// ─── Workspace conversations ────────────────────────────────────────────────
+app.get('/api/agent/showcase/videos', (_req, res) => {
+  try {
+    return res.json({ videos: listAgentRunShowcaseVideos() });
+  } catch (error) {
+    console.error('[agent/showcase/videos]', error);
+    return res.status(500).json({ error: '首页视频作品读取失败' });
+  }
+});
+
+app.get('/api/agent/showcase/videos/:runId/replay', (req, res) => {
+  try {
+    const replay = getAgentRunShowcaseReplay(req.params.runId);
+    if (!replay) return res.status(404).json({ error: '公开视频任务不存在或已撤回' });
+    return res.json(replay);
+  } catch (error) {
+    console.error('[agent/showcase/replay]', error);
+    return res.status(500).json({ error: '公开视频制作过程读取失败' });
+  }
+});
+
+app.get('/api/agent/shares/:token/replay', (req, res) => {
+  try {
+    const replay = getAgentRunShareReplay(req.params.token);
+    if (!replay) return res.status(404).json({ error: '分享链接不存在或已过期' });
+    return res.json(replay);
+  } catch (error) {
+    console.error('[agent/share/replay]', error);
+    return res.status(500).json({ error: '分享任务读取失败' });
+  }
+});
+
+app.post('/api/agent/runs/:runId/resume', requireAuth, async (req, res) => {
+  const sourceRun = getAgentRunForUser(req.params.runId, req.currentUser.id);
+  if (!sourceRun) return res.status(404).json({ error: 'Agent run not found' });
+  if (sourceRun.status === 'completed') {
+    return res.status(409).json({ error: 'This agent run has already completed' });
+  }
+  if (sourceRun.status === 'running') {
+    return res.status(409).json({ error: 'This agent run is still active' });
+  }
+
+  const checkpoint = getLatestAgentRunCheckpoint(sourceRun.id, req.currentUser.id);
+  if (!checkpoint?.state || !checkpoint.state.context) {
+    return res.status(409).json({ error: 'No resumable checkpoint is available for this run' });
+  }
+  const resumeState = {
+    ...checkpoint.state,
+    phase: checkpoint.phase,
+    seq: checkpoint.seq,
+    // Older checkpoints always stored step + 1. Before a model/tool call,
+    // resume the same step so the interrupted operation is not skipped.
+    nextStep: checkpoint.phase === 'after_tool_result'
+      ? checkpoint.state.nextStep
+      : checkpoint.step,
+  };
+  const requestedAllowGeneration = req.body?.context?.allowGeneration;
+  const requestedAllowBash = req.body?.context?.allowBash;
+  const resumeContext = {
+    ...resumeState.context,
+    ...(typeof requestedAllowGeneration === 'boolean'
+      ? { allowGeneration: requestedAllowGeneration }
+      : {}),
+    ...(typeof requestedAllowBash === 'boolean'
+      ? { allowBash: requestedAllowBash }
+      : {}),
+  };
+  res.set({
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.flushHeaders?.();
+
+  const runAbortController = new AbortController();
+  let runSettled = false;
+  let stopHeartbeat = () => {};
+  const abortDisconnectedRun = () => {
+    if (!runSettled && !runAbortController.signal.aborted) {
+      runAbortController.abort();
+    }
+  };
+  const cleanupAgentRun = () => {
+    runSettled = true;
+    res.off('close', abortDisconnectedRun);
+    stopHeartbeat();
+  };
+  res.once('close', abortDisconnectedRun);
+  stopHeartbeat = startAgentSseHeartbeat(res);
+
+  try {
+    const result = await runCreativeAgent({
+      agentId: sourceRun.agentId,
+      prompt: sourceRun.prompt,
+      context: resumeContext,
+      history: [],
+      maxSteps: 10000,
+      user: req.currentUser,
+      request: req,
+      signal: runAbortController.signal,
+      resumeFromRunId: sourceRun.id,
+      resumeState,
+      deps: {
+        enqueueGenJob,
+        enforcePromptModeration,
+        defaultModel: DEFAULT_MODEL,
+        defaultSize: DEFAULT_SIZE,
+        defaultQuality: DEFAULT_QUALITY,
+      },
+      onRunId: (runId) => {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'run', runId })}\n\n`);
+        }
+      },
+      onEvent: (event) => {
+        if (res.writableEnded) return;
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      },
+    });
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ type: 'done', result })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    }
+    cleanupAgentRun();
+  } catch (error) {
+    cleanupAgentRun();
+    if (!res.writableEnded) {
+      const message = String(error?.message || error || 'Agent resume failed');
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message, status: 502 })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    }
+  }
+});
+
+// ─── Workspace conversations and state ──────────────────────────────────────
 app.get('/api/workspace/conversations', requireAuth, (req, res) => {
   try {
-    return res.json({ conversations: listWorkspaceConversations(req.currentUser.id) });
+    return res.json({
+      conversations: listWorkspaceConversations(req.currentUser.id),
+    });
   } catch (error) {
     console.error('[workspace/conversations] list failed:', error);
-    return res.status(500).json(err(req, 'common.internalError'));
+    return res.status(500).json({ error: 'Failed to load workspace conversations' });
   }
 });
 
@@ -2162,7 +2178,7 @@ app.put('/api/workspace/conversations/:id', requireAuth, (req, res) => {
   } catch (error) {
     if (error instanceof WorkspaceConversationConflictError) {
       return res.status(409).json({
-        error: '对话已在其他页面更新，请重新加载后再保存。',
+        error: 'Conversation was updated elsewhere. Reload before saving.',
         conversation: error.current,
       });
     }
@@ -2170,13 +2186,15 @@ app.put('/api/workspace/conversations/:id', requireAuth, (req, res) => {
       return res.status(400).json({ error: error.message });
     }
     console.error('[workspace/conversations] save failed:', error);
-    return res.status(500).json(err(req, 'common.internalError'));
+    return res.status(500).json({ error: 'Failed to save workspace conversation' });
   }
 });
 
 app.post('/api/workspace/conversations/import', requireAuth, (req, res) => {
   try {
-    const conversations = Array.isArray(req.body?.conversations) ? req.body.conversations : [];
+    const conversations = Array.isArray(req.body?.conversations)
+      ? req.body.conversations
+      : [];
     return res.json({
       conversations: importWorkspaceConversations(req.currentUser.id, conversations),
     });
@@ -2185,7 +2203,7 @@ app.post('/api/workspace/conversations/import', requireAuth, (req, res) => {
       return res.status(400).json({ error: error.message });
     }
     console.error('[workspace/conversations] import failed:', error);
-    return res.status(500).json(err(req, 'common.internalError'));
+    return res.status(500).json({ error: 'Failed to import workspace conversations' });
   }
 });
 
@@ -2199,7 +2217,7 @@ app.delete('/api/workspace/conversations/:id', requireAuth, (req, res) => {
       return res.status(400).json({ error: error.message });
     }
     console.error('[workspace/conversations] delete failed:', error);
-    return res.status(500).json(err(req, 'common.internalError'));
+    return res.status(500).json({ error: 'Failed to delete workspace conversation' });
   }
 });
 
@@ -2207,37 +2225,54 @@ app.get('/api/workspace/state', requireAuth, (req, res) => {
   try {
     return res.json({ state: getWorkspaceState(req.currentUser.id) });
   } catch (error) {
-    console.error('[workspace/state] list failed:', error);
-    return res.status(500).json(err(req, 'common.internalError'));
+    console.error('[workspace/state] load failed:', error);
+    return res.status(500).json({ error: 'Failed to load workspace state' });
   }
 });
 
 app.put('/api/workspace/state', requireAuth, (req, res) => {
   try {
-    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? req.body
-      : {};
-    const state = upsertWorkspaceState({
-      userId: req.currentUser.id,
-      hiddenImageKeys: body.hiddenImageKeys,
-      hiddenImageIds: body.hiddenImageIds,
-      settings: body.settings,
-      activeConversationId: body.activeConversationId,
-      version: body.version,
+    return res.json({
+      state: upsertWorkspaceState({
+        userId: req.currentUser.id,
+        hiddenImageKeys: req.body?.hiddenImageKeys,
+        hiddenImageIds: req.body?.hiddenImageIds,
+        settings: req.body?.settings,
+        activeConversationId: req.body?.activeConversationId,
+        version: req.body?.version,
+      }),
     });
-    return res.json({ state });
   } catch (error) {
     if (error instanceof WorkspaceStateConflictError) {
       return res.status(409).json({
-        error: '工作台状态已在其他页面更新，请重新加载后再保存。',
+        error: 'Workspace state was updated elsewhere. Reload before saving.',
         state: error.current,
       });
     }
-    if (/^Invalid workspace state version|^Invalid workspace conversation id/.test(String(error?.message || ''))) {
+    if (/^Invalid workspace state/.test(String(error?.message || ''))) {
       return res.status(400).json({ error: error.message });
     }
     console.error('[workspace/state] save failed:', error);
-    return res.status(500).json(err(req, 'common.internalError'));
+    return res.status(500).json({ error: 'Failed to save workspace state' });
+  }
+});
+
+app.get('/api/agent/video-tasks/:jobId', requireAuth, async (req, res) => {
+  try {
+    const result = await getCreativeVideoTaskStatus({
+      jobId: req.params.jobId,
+      userId: req.currentUser.id,
+    });
+    res.json(result);
+  } catch (error) {
+    const message = String(error?.message || error || '视频任务查询失败');
+    const status = message.includes('不存在或已过期')
+      || message.includes('服务重启后无法恢复')
+      ? 404
+      : message.includes('无权访问')
+        ? 403
+        : 502;
+    res.status(status).json({ error: message });
   }
 });
 
@@ -2256,31 +2291,16 @@ app.get('/api/history', requireAuth, (req, res) => {
   catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
-app.post('/api/history', requireAuth, async (req, res) => {
+app.post('/api/history', requireAuth, (req, res) => {
   try {
-    const {
-      imageUrl,
-      prompt,
-      model,
-      mode,
-      jobId,
-      referenceAssetId,
-      storyboardShotId,
-      conversationId,
-      category,
-    } = req.body;
+    const { imageUrl, prompt, model, mode } = req.body;
     if (!imageUrl || !prompt) return res.status(400).json(err(req, 'history.fieldsRequired'));
     res.status(201).json(addHistory({
-      imageUrl: await persistGeneratedImageUrl(imageUrl, 'history'),
+      imageUrl: normalizePersistedImageUrl(imageUrl, 'history'),
       prompt,
       model,
       mode,
       userId: req.currentUser.id,
-      jobId: jobId || null,
-      referenceAssetId,
-      storyboardShotId,
-      conversationId,
-      category,
       publishToPrompts: false,
     }));
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
@@ -2294,13 +2314,13 @@ function isValidRemoteSyncRequest(req) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
-app.post('/api/internal/history-sync', async (req, res) => {
+app.post('/api/internal/history-sync', (req, res) => {
   try {
     if (!isValidRemoteSyncRequest(req)) return res.status(401).json({ error: 'Unauthorized' });
     const { imageUrl, prompt, model, mode, jobId, category } = req.body || {};
     if (!imageUrl || !prompt) return res.status(400).json(err(req, 'history.fieldsRequired'));
     const history = addHistory({
-      imageUrl: await persistGeneratedImageUrl(imageUrl, 'history'),
+      imageUrl: normalizePersistedImageUrl(imageUrl, 'history'),
       prompt,
       model,
       mode,
@@ -2545,10 +2565,7 @@ app.get('/api/admin/jobs', requireAdminAuth, (req, res) => {
   try {
     const { limit = 50, offset = 0, status = '' } = req.query;
     const result = listGenJobsAdmin({ limit: Number(limit), offset: Number(offset), status });
-    res.json({
-      ...result,
-      jobs: Array.isArray(result?.jobs) ? result.jobs.map(toAdminGenerationJob) : [],
-    });
+    res.json(result);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -2571,7 +2588,7 @@ app.get('/api/admin/heartbeat/stats', requireAdminAuth, (req, res) => {
       failedCountWarn: failedCountWarn === '' ? undefined : Number(failedCountWarn),
       minSamplesForAlert: minSamplesForAlert === '' ? undefined : Number(minSamplesForAlert),
     });
-    res.json(toPublicHeartbeatStats(stats));
+    res.json(stats);
   } catch (err2) { res.status(500).json({ error: err2.message || 'Heartbeat stats failed' }); }
 });
 
@@ -2583,10 +2600,7 @@ app.get('/api/admin/heartbeat/runs', requireAdminAuth, (req, res) => {
       offset: Number(offset),
       status: String(status || ''),
     });
-    res.json({
-      ...data,
-      runs: Array.isArray(data?.runs) ? data.runs.map(toPublicHeartbeatRun) : [],
-    });
+    res.json(data);
   } catch (err2) { res.status(500).json({ error: err2.message || 'Heartbeat runs failed' }); }
 });
 
@@ -2607,7 +2621,7 @@ app.post('/api/admin/heartbeat/run', requireAdminAuth, async (req, res) => {
     });
     if (!run) return res.status(409).json({ error: 'Heartbeat run is already active' });
     const summary = summarizeHeartbeatRunJobs(run.id);
-    res.json({ run: toPublicHeartbeatRun(run), summary });
+    res.json({ run, summary });
   } catch (err2) { res.status(500).json({ error: err2.message || 'Heartbeat manual run failed' }); }
 });
 
@@ -2631,7 +2645,7 @@ app.post('/api/admin/jobs/:id/requeue', requireAdminAuth, (req, res) => {
       action: 'requeue_job',
       details: { jobId: req.params.id, model: job.model },
     });
-    res.json(toAdminGenerationJob(job));
+    res.json(job);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -2646,7 +2660,7 @@ app.post('/api/admin/jobs/:id/cancel', requireAdminAuth, (req, res) => {
       action: 'cancel_job',
       details: { jobId: req.params.id },
     });
-    res.json(toAdminGenerationJob(job));
+    res.json(job);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -2670,10 +2684,7 @@ app.get('/api/admin/moderation/checks', requireAdminAuth, (req, res) => {
       limit: Number(limit),
       offset: Number(offset),
     });
-    res.json({
-      ...result,
-      items: Array.isArray(result?.items) ? result.items.map(toPublicModerationItem) : [],
-    });
+    res.json(result);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -2688,7 +2699,7 @@ app.post('/api/admin/moderation/checks/:id/approve', requireAdminAuth, (req, res
       action: 'approve_moderation_check',
       details: { checkId: req.params.id },
     });
-    res.json(toPublicModerationItem(updated));
+    res.json(updated);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -2704,7 +2715,7 @@ app.post('/api/admin/moderation/checks/:id/reject', requireAdminAuth, (req, res)
       action: 'reject_moderation_check',
       details: { checkId: req.params.id, reason: String(reason || 'Rejected by admin') },
     });
-    res.json(toPublicModerationItem(updated));
+    res.json(updated);
   } catch (err2) { res.status(500).json(err(req, 'common.internalError')); }
 });
 
@@ -2753,6 +2764,52 @@ function isBotUA(ua) {
 
 // ─── Skills ─────────────────────────────────────────────────────────────────
 const SKILL_CATEGORIES = ['general', 'image', 'video', 'writing', 'coding', 'productivity', 'design', 'data', 'marketing', 'education'];
+
+// ─── Style library ───────────────────────────────────────────────────────────
+app.get('/api/styles', (req, res) => {
+  try {
+    const {
+      search = '',
+      category = '',
+      libraryNamespace = '',
+      limit = '24',
+      offset = '0',
+    } = req.query || {};
+    const filters = {
+      query: String(search).slice(0, 120),
+      category: String(category),
+      libraryNamespace: String(libraryNamespace),
+    };
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 24, 1), 60);
+    const safeOffset = Math.max(parseInt(offset, 10) || 0, 0);
+    const styles = listStyles({ ...filters, limit: safeLimit, offset: safeOffset });
+    const total = countStyles(filters);
+    res.json({
+      styles,
+      total,
+      offset: safeOffset,
+      limit: safeLimit,
+      hasMore: safeOffset + styles.length < total,
+      stats: safeOffset === 0 && !filters.query && !filters.category && !filters.libraryNamespace
+        ? getStyleStats()
+        : undefined,
+    });
+  } catch (e) {
+    console.error('[styles/list]', e);
+    res.status(500).json({ error: '画风库读取失败' });
+  }
+});
+
+app.get('/api/styles/:idOrSlug', (req, res) => {
+  try {
+    const style = getStyleById(req.params.idOrSlug) || getStyleBySlug(req.params.idOrSlug);
+    if (!style || !style.isPublic) return res.status(404).json({ error: '画风不存在' });
+    res.json(style);
+  } catch (e) {
+    console.error('[styles/get]', e);
+    res.status(500).json({ error: '画风读取失败' });
+  }
+});
 
 app.get('/api/skills', (req, res) => {
   try {
@@ -3207,28 +3264,17 @@ app.get('/sitemap.xml', (req, res) => {
     LIMIT ?
   `).all(SITEMAP_LIMIT);
 
-  const escapeXml = value => String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-  const promptUrls = rows.map(r => {
-    const imageUrl = normalizePublicMediaUrl(r.image_url, 'image');
-    if (!imageUrl || imageUrl === '/image-placeholder.svg') return '';
-    const imageLoc = imageUrl.startsWith('/') ? `${base}${imageUrl}` : imageUrl;
-    return `
+  const promptUrls = rows.map(r => `
   <url>
-    <loc>${escapeXml(`${base}/prompt/${r.id}`)}</loc>
+    <loc>${base}/prompt/${r.id}</loc>
     <lastmod>${r.created_at ? String(r.created_at).split('T')[0] : today}</lastmod>
     <changefreq>monthly</changefreq>
     <priority>${['Portrait','Fashion','Editorial'].includes(r.category) ? '0.8' : '0.6'}</priority>
     <image:image>
-      <image:loc>${escapeXml(imageLoc)}</image:loc>
-      <image:title>${escapeXml((r.username || 'Lovioa user'))} AI photography prompt</image:title>
+      <image:loc>${r.image_url.startsWith('/') ? base + r.image_url : r.image_url}</image:loc>
+      <image:title>${(r.username || 'Lovioa user')} AI photography prompt</image:title>
     </image:image>
-  </url>`;
-  }).join('');
+  </url>`).join('');
 
   const profileUsers = db.prepare(`
     SELECT DISTINCT u.id, u.username, MAX(p.created_at) as last_prompt
@@ -3294,11 +3340,11 @@ Sitemap: ${base}/sitemap.xml`
   );
 });
 // ─── Error Handler ────────────────────────────────────────────────────────────
-app.use((error, req, res, _next) => {
-  if (error.message === 'Only image files are allowed') {
+app.use((err, req, res, _next) => {
+  if (err.message === 'Only image files are allowed') {
     return res.status(400).json(err(req, 'upload.typeInvalid'));
   }
-  console.error(error);
+  console.error(err);
   res.status(500).json(err(req, 'common.internalError'));
 });
 
@@ -3839,7 +3885,7 @@ app.on('error', (err) => {
 
 app.listen(PORT, () => {
   ensureSkillTables();
-  ensureAgentRunTables();
+  ensureStyleTables();
   console.log(`Lovioa API running at http://localhost:${PORT}`);
   console.log(`Uploads: ${UPLOADS_DIR}`);
   console.log(`[runtime] workers=${START_WORKERS}`);

@@ -6,6 +6,7 @@ import { useApp } from '../../context/AppContext';
 import { api } from '../../services/api';
 import { trackAction } from '../../services/analytics';
 import { normalizePromptCategory } from '../../utils/promptCategory';
+import MentionInput from '../MentionInput/MentionInput';
 import {
   DEFAULT_IMAGE_MODEL,
   getImageModelConfig,
@@ -436,11 +437,11 @@ export default function GenerateModal({
                   </div>
                 )}
                 <label className="generate-modal__label" style={{ marginTop: '12px' }}>{t('generateModal.retouchInstruction')}</label>
-                <textarea
+                <MentionInput
                   className="generate-modal__textarea"
                   rows={4}
                   value={editPrompt}
-                  onChange={e => setEditPrompt(e.target.value)}
+                  onChange={setEditPrompt}
                   disabled={isLoading}
                   placeholder={t('generateModal.retouchPlaceholder')}
                 />
@@ -462,11 +463,11 @@ export default function GenerateModal({
               </button>
               {showNegative && (
                 <div className="generate-modal__negative-wrap">
-                  <textarea
+                  <MentionInput
                     className="generate-modal__textarea"
                     rows={3}
                     value={negativePrompt}
-                    onChange={e => setNegativePrompt(e.target.value)}
+                    onChange={setNegativePrompt}
                     disabled={isLoading}
                     placeholder={t('generateModal.negativePromptPlaceholder')}
                   />

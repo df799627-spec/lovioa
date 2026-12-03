@@ -1,0 +1,9 @@
+.mention-input-shell {
+  position: relative;
+  width: 100%;
+}
+
+.mention-input-shell > .mention-menu {
+  left: 0;
+  right: auto;
+}

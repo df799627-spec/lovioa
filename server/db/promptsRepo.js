@@ -22,6 +22,11 @@ const GENERATED_UPLOADS_DIR = join(__dirname, '../uploads/generated');
 export const CREDITS_PER_IMAGE = 5;
 export const MONTHLY_CARRYOVER_RATE = 0.3;
 const CREDIT_UNIT_VERSION = 2;
+const LOCAL_TEST_ACCOUNT_EMAIL = String(process.env.LOCAL_TEST_ACCOUNT_EMAIL || '').trim().toLowerCase();
+const LOCAL_TEST_ACCOUNT_MIN_CREDITS = Math.max(
+  0,
+  Number.parseInt(process.env.LOCAL_TEST_ACCOUNT_MIN_CREDITS || '0', 10) || 0,
+);
 const BILLING_TIME_ZONE = 'Asia/Shanghai';
 const WORKSPACE_MAX_CONVERSATIONS = 200;
 const WORKSPACE_MAX_MESSAGES = 5000;
@@ -169,7 +174,7 @@ export function sanitizePublicMetadata(value, mediaType = 'image', key = '') {
   );
 }
 
-const PUBLIC_MODEL_PATTERN = /^(?:gpt-image-(?:1|2|2\.5-(?:flare|sunburst))|(?:image-)?gemini-3(?:\.1)?-(?:flash-image|pro-image)|video_(?:h3|seedance_2(?:_fast|_5)?|wan_3)|minimax_h3(?:_v2|_multi_ref)?)$/i;
+const PUBLIC_MODEL_PATTERN = /^(?:gpt-image-(?:1|2|2\.5-(?:flare|sunburst))|(?:image-)?gemini-3(?:\.1)?-(?:flash-image|pro-image)|video_(?:h3|seedance_2(?:_fast|_5)?|wan_3|doubao_local|doubao_seedance_2(?:_fast|_5)?(?:_mini)?)|minimax_h3(?:_v2|_multi_ref)?)$/i;
 
 export function normalizePublicModelName(raw) {
   const model = String(raw || '').trim();
@@ -349,6 +354,10 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_prompts_created_at ON prompts(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_prompts_category ON prompts(category);
     CREATE INDEX IF NOT EXISTS idx_prompts_likes ON prompts(likes DESC);
+    CREATE INDEX IF NOT EXISTS idx_prompts_explore_category
+      ON prompts(json_extract(CASE WHEN json_valid(extra_data) THEN extra_data ELSE '{}' END, '$.exploreCategory'));
+    CREATE INDEX IF NOT EXISTS idx_prompts_explore_subcategory
+      ON prompts(json_extract(CASE WHEN json_valid(extra_data) THEN extra_data ELSE '{}' END, '$.exploreSubcategory'));
     CREATE INDEX IF NOT EXISTS idx_tags_slug ON tags(slug);
     CREATE INDEX IF NOT EXISTS idx_prompt_tags_tag ON prompt_tags(tag_id);
     CREATE INDEX IF NOT EXISTS idx_prompt_tags_prompt ON prompt_tags(prompt_id);
@@ -994,6 +1003,12 @@ function recategorizePromptsFromContent() {
 }
 
 export function rowToPrompt(row) {
+  let extraData = {};
+  try {
+    extraData = JSON.parse(row.extra_data || '{}');
+  } catch {
+    extraData = {};
+  }
   return {
     id: row.id,
     imageUrl: normalizePublicImageUrl(row.image_url),
@@ -1011,6 +1026,8 @@ export function rowToPrompt(row) {
     liked: row.user_liked !== undefined ? !!row.user_liked : !!row.liked,
     saved: row.user_saved !== undefined ? !!row.user_saved : !!row.saved,
     createdAt: row.created_at,
+    exploreCategory: extraData.exploreCategory || '',
+    exploreSubcategory: extraData.exploreSubcategory || '',
   };
 }
 
@@ -1435,7 +1452,17 @@ function rowToUser(row, extra = {}) {
 }
 
 // Prompts
-export function listPrompts({ category, search, sort, authorUserId, viewerUserId, limit = 500, offset = 0 } = {}) {
+export function listPrompts({
+  category,
+  search,
+  sort,
+  exploreCategory,
+  exploreSubcategory,
+  authorUserId,
+  viewerUserId,
+  limit = 500,
+  offset = 0,
+} = {}) {
   const where = [];
   const params = {
     viewerUserId: String(viewerUserId || '').trim() || null,
@@ -1453,6 +1480,22 @@ export function listPrompts({ category, search, sort, authorUserId, viewerUserId
     params.q = `%${String(search).toLowerCase()}%`;
   }
 
+  if (exploreCategory && exploreCategory !== 'featured') {
+    where.push(`json_extract(
+      CASE WHEN json_valid(p.extra_data) THEN p.extra_data ELSE '{}' END,
+      '$.exploreCategory'
+    ) = @exploreCategory`);
+    params.exploreCategory = String(exploreCategory);
+  }
+
+  if (exploreSubcategory && exploreSubcategory !== 'all') {
+    where.push(`json_extract(
+      CASE WHEN json_valid(p.extra_data) THEN p.extra_data ELSE '{}' END,
+      '$.exploreSubcategory'
+    ) = @exploreSubcategory`);
+    params.exploreSubcategory = String(exploreSubcategory);
+  }
+
   if (authorUserId) {
     where.push('p.author_user_id = @authorUserId');
     params.authorUserId = authorUserId;
@@ -1467,6 +1510,7 @@ export function listPrompts({ category, search, sort, authorUserId, viewerUserId
       CASE WHEN p.image_url LIKE 'data:%' THEN '/image-placeholder.svg' ELSE p.image_url END AS image_url,
       p.prompt, p.author_name, p.author_avatar, p.author_prompt_count, p.author_user_id,
       p.tags_json, p.category, p.likes, p.created_at, p.prompt_zh,
+      p.extra_data,
       COALESCE(pref.liked, 0) AS user_liked,
       COALESCE(pref.saved, 0) AS user_saved
     FROM prompts p
@@ -1782,6 +1826,48 @@ export function applyPromptTagging({ promptId, category, tags = [], source = 'll
   return getPromptById(promptId);
 }
 
+export function applyPromptExploreTaggingBatch(rows = []) {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  const update = db.prepare(`
+    UPDATE prompts
+    SET category = @category,
+        tags_json = @tagsJson,
+        extra_data = @extraData
+    WHERE id = @id
+  `);
+
+  const apply = db.transaction(() => {
+    let updated = 0;
+    for (const row of rows) {
+      const current = db.prepare('SELECT extra_data FROM prompts WHERE id = ?').get(row.id);
+      if (!current) continue;
+      let extraData = {};
+      try {
+        extraData = JSON.parse(current.extra_data || '{}');
+      } catch {
+        extraData = {};
+      }
+      extraData.exploreCategory = String(row.exploreCategory || '');
+      extraData.exploreSubcategory = String(row.exploreSubcategory || 'all');
+      extraData.exploreClassification = {
+        source: String(row.source || 'llm'),
+        confidence: Number(row.confidence || 0),
+        updatedAt: nowIso(),
+      };
+      const result = update.run({
+        id: row.id,
+        category: String(row.category || 'Generated'),
+        tagsJson: JSON.stringify(normalizeTagList(row.tags, 12)),
+        extraData: JSON.stringify(extraData),
+      });
+      if (result.changes > 0) updated += 1;
+    }
+    return updated;
+  });
+
+  return apply();
+}
+
 export function countPromptRowsForTagging({ includeTagged = false, category = '' } = {}) {
   const params = {};
   const where = [];
@@ -1823,7 +1909,22 @@ function normalizeWorkspaceMessage(message) {
     time: sanitizePublicText(String(message.time || '').slice(0, 80)),
   };
   const status = String(message.status || '').trim();
-  if (['running', 'completed', 'failed'].includes(status)) normalized.status = status;
+  if (['running', 'completed', 'failed', 'interrupted'].includes(status)) normalized.status = status;
+
+  const runId = sanitizePublicText(String(message.runId || '').trim());
+  if (runId) normalized.runId = runId.slice(0, 160);
+
+  const textKind = sanitizePublicText(String(message.textKind || '').trim());
+  if (textKind) normalized.textKind = textKind.slice(0, 60);
+
+  if (message.cancelled === true) normalized.cancelled = true;
+  if (message.interrupted === true) normalized.interrupted = true;
+  if (message.resumable === true) normalized.resumable = true;
+  if (Number.isFinite(Number(message.startedAt))) normalized.startedAt = Number(message.startedAt);
+  if (message.endedAt !== null && message.endedAt !== undefined
+    && Number.isFinite(Number(message.endedAt))) {
+    normalized.endedAt = Number(message.endedAt);
+  }
 
   const agentLabel = sanitizePublicText(String(message.agentLabel || '').trim());
   if (agentLabel) normalized.agentLabel = agentLabel.slice(0, 120);
@@ -1835,8 +1936,25 @@ function normalizeWorkspaceMessage(message) {
         step: Number.isFinite(Number(step?.step)) ? Number(step.step) : 0,
         tool: sanitizePublicText(String(step?.tool || '').slice(0, 120)),
         status: sanitizePublicText(String(step?.status || '').slice(0, 40)),
+        summary: sanitizePublicText(String(step?.summary || '').slice(0, 240)),
+        message: sanitizePublicText(String(step?.message || '').slice(0, 2000)),
       }))
       .filter(step => step.tool || step.status || step.step);
+  }
+
+  if (Array.isArray(message.runEvents)) {
+    normalized.runEvents = message.runEvents
+      .slice(-160)
+      .map((event, index) => ({
+        id: sanitizePublicText(String(event?.id || `event-${index}`).slice(0, 160)),
+        step: Number.isFinite(Number(event?.step)) ? Number(event.step) : 0,
+        tool: sanitizePublicText(String(event?.tool || 'agent').slice(0, 120)),
+        status: sanitizePublicText(String(event?.status || 'completed').slice(0, 40)),
+        summary: sanitizePublicText(String(event?.summary || '').slice(0, 240)),
+        message: sanitizePublicText(String(event?.message || '').slice(0, 2000)),
+        recordedAt: Number.isFinite(Number(event?.recordedAt)) ? Number(event.recordedAt) : Date.now(),
+      }))
+      .filter(event => event.tool || event.status || event.step);
   }
 
   return normalized;
@@ -1877,14 +1995,23 @@ function normalizeWorkspaceSnapshot(value) {
     return {};
   }
   if (json.length > WORKSPACE_MAX_SNAPSHOT_LENGTH) {
-    // 超限时只保留分镜与参考资产；图片/视频会由 workspace_assets 表恢复。
+    // 图片和视频会由 workspace_assets 表恢复；文件正文只存在工作区快照里。
     const trimmed = {
       shots: Array.isArray(value.shots) ? value.shots : value.storyboardShots,
       referenceAssets: value.referenceAssets,
+      files: Array.isArray(value.files) ? value.files : [],
+      agentFileIds: Array.isArray(value.agentFileIds) ? value.agentFileIds : [],
     };
+    let trimmedLength;
     try {
-      if (JSON.stringify(trimmed).length > WORKSPACE_MAX_SNAPSHOT_LENGTH) return {};
+      trimmedLength = JSON.stringify(trimmed).length;
     } catch {
+      return {};
+    }
+    if (trimmedLength > WORKSPACE_MAX_SNAPSHOT_LENGTH) {
+      if (trimmed.files.length > 0) {
+        throw new Error('工作区文件超过保存上限，本次文件变更没有保存。');
+      }
       return {};
     }
     return trimmed;
@@ -1892,20 +2019,32 @@ function normalizeWorkspaceSnapshot(value) {
   return value;
 }
 
-function sanitizeWorkspaceSnapshotMedia(value, mediaType = 'image', key = '') {
+function isWorkspaceFilePayload(value) {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && typeof value.mimeType === 'string'
+    && (typeof value.name === 'string' || typeof value.filename === 'string' || typeof value.title === 'string')
+    && (typeof value.id === 'string' || typeof value.url === 'string' || typeof value.src === 'string'),
+  );
+}
+
+function sanitizeWorkspaceSnapshotMedia(value, mediaType = 'image', key = '', preserveFilePayload = false) {
   if (Array.isArray(value)) {
-    return value.map(item => sanitizeWorkspaceSnapshotMedia(item, mediaType, key));
+    return value.map(item => sanitizeWorkspaceSnapshotMedia(item, mediaType, key, preserveFilePayload));
   }
   if (!value || typeof value !== 'object') {
     if (typeof value === 'string') {
+      if (preserveFilePayload && key === 'textContent') return value;
       const normalizedKey = String(key || '').toLowerCase();
       if (normalizedKey === 'src' || normalizedKey === 'url' || PUBLIC_MEDIA_FIELD_PATTERN.test(normalizedKey)) {
-        return normalizePublicMediaUrl(value, mediaType);
+        return normalizePublicMediaUrl(value, preserveFilePayload ? 'video' : mediaType);
       }
       return sanitizePublicText(value);
     }
     return value;
   }
+  const isFilePayload = preserveFilePayload || isWorkspaceFilePayload(value);
   return Object.fromEntries(
     Object.entries(value)
       .filter(([entryKey]) => !PUBLIC_INTERNAL_FIELD_NAMES.has(String(entryKey).toLowerCase()))
@@ -1920,7 +2059,7 @@ function sanitizeWorkspaceSnapshotMedia(value, mediaType = 'image', key = '') {
             : mediaType;
         return [
           entryKey,
-          sanitizeWorkspaceSnapshotMedia(entryValue, nextType, entryKey),
+          sanitizeWorkspaceSnapshotMedia(entryValue, nextType, entryKey, isFilePayload),
         ];
       }),
   );
@@ -3991,6 +4130,37 @@ export function ensureUserBalance(userId, freeCredits = CREDITS_PER_IMAGE * 3) {
   );
   return getUserBalance(userId);
 }
+
+function ensureConfiguredLocalTestAccountCredits() {
+  if (!LOCAL_TEST_ACCOUNT_EMAIL || LOCAL_TEST_ACCOUNT_MIN_CREDITS <= 0) return null;
+
+  const user = db.prepare(`
+    SELECT id
+    FROM users
+    WHERE lower(email) = ?
+    LIMIT 1
+  `).get(LOCAL_TEST_ACCOUNT_EMAIL);
+  if (!user) {
+    console.warn(`[billing] local test account not found: ${LOCAL_TEST_ACCOUNT_EMAIL}`);
+    return null;
+  }
+
+  const current = ensureUserBalance(user.id, 0);
+  const missingCredits = LOCAL_TEST_ACCOUNT_MIN_CREDITS - current.totalCredits;
+  if (missingCredits <= 0) return current;
+
+  db.prepare(`
+    UPDATE user_balance
+    SET paid_credits = paid_credits + ?,
+        monthly_credit_quota = monthly_credit_quota + ?,
+        updated_at = ?
+    WHERE user_id = ?
+  `).run(missingCredits, missingCredits, nowIso(), user.id);
+
+  return getUserBalance(user.id);
+}
+
+ensureConfiguredLocalTestAccountCredits();
 
 function getRewardDateKey(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-US', {

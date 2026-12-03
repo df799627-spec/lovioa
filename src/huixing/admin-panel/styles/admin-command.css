@@ -1,0 +1,188 @@
+/* ============================================================
+   全局搜索 / 命令面板
+   ============================================================ */
+
+.admin-global-search {
+  position: relative;
+  flex: 0 1 360px;
+  min-width: 0;
+}
+
+.admin-global-search-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  width: 100%;
+  height: var(--btn-height);
+  padding: 0 var(--spacing-3);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--r-md);
+  background: var(--admin-surface-input);
+  color: var(--admin-text-tertiary);
+  font-size: var(--text-base);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.admin-global-search-trigger:hover {
+  border-color: var(--admin-border-strong);
+  color: var(--admin-text-secondary);
+}
+
+.admin-global-search-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--admin-focus-ring);
+}
+
+.admin-global-search-kbd {
+  flex-shrink: 0;
+  padding: 1px var(--spacing-2);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--r-sm);
+  background: var(--admin-surface);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  color: var(--admin-text-tertiary);
+}
+
+.admin-command-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(520px, 90vw);
+  z-index: 200;
+  border: 1px solid var(--admin-border);
+  border-radius: var(--r-lg);
+  background: var(--admin-surface);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  animation: admin-fade-in-up 0.14s var(--ease-emphasized);
+}
+
+.admin-command-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding: 0 var(--spacing-3);
+  border-bottom: 1px solid var(--admin-border);
+  color: var(--admin-text-tertiary);
+}
+
+.admin-command-input {
+  flex: 1;
+  height: 44px;
+  border: none;
+  background: transparent;
+  color: var(--admin-text);
+  font-size: var(--text-base);
+  outline: none;
+  min-width: 0;
+}
+
+.admin-command-input::placeholder {
+  color: var(--admin-text-tertiary);
+}
+
+.admin-command-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) var(--spacing-3);
+  color: var(--admin-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.admin-command-keys {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  color: var(--admin-text-tertiary);
+}
+
+.admin-command-keys kbd {
+  padding: 1px var(--spacing-1);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--r-sm);
+  background: var(--admin-surface-input);
+  font-family: inherit;
+  font-size: var(--text-xs);
+}
+
+.admin-command-results {
+  max-height: 380px;
+  overflow-y: auto;
+  padding: var(--spacing-1);
+}
+
+.admin-command-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  width: 100%;
+  padding: var(--spacing-2) var(--spacing-3);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--admin-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.admin-command-item.is-active {
+  background: var(--admin-surface-hover);
+}
+
+.admin-command-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  background: var(--admin-surface-muted);
+  color: var(--admin-text-secondary);
+  flex-shrink: 0;
+}
+
+.admin-command-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.admin-command-item-title {
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-command-item-subtitle {
+  font-size: var(--text-xs);
+  color: var(--admin-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .admin-global-search {
+    flex: 1;
+  }
+  .admin-global-search-kbd {
+    display: none;
+  }
+  .admin-command-panel {
+    position: fixed;
+    top: 64px;
+    left: var(--spacing-4);
+    right: var(--spacing-4);
+    width: auto;
+  }
+}

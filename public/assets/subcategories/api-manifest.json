@@ -2,6 +2,7 @@
   "generatedAt": "2026-09-28T13:21:07.637Z",
   "model": "gpt-image-2",
   "quality": "low",
+  "provider": "openai-compatible-proxy",
   "results": [
     {
       "category": "ecommerce",

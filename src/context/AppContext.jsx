@@ -1,9 +1,11 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import { api, filterRealGeneratedPrompts, normalizeApiPayload } from '../services/api';
+import { resolveExploreCategory } from '../config/exploreCategories';
 
 const AppContext = createContext(null);
 let commercialPromptsPromise;
+let publicPromptsRequest;
 
 function loadCommercialPrompts() {
   if (!commercialPromptsPromise) {
@@ -291,8 +293,33 @@ export function AppProvider({ children }) {
     setError(null);
     try {
       const viewerId = String(currentUser?.id || '');
+      const routeParams = new URLSearchParams(location.search);
+      const routeCategory = location.pathname === '/'
+        ? resolveExploreCategory(routeParams.get('cat'), 'ecommerce')
+        : '';
+      const routeSubcategory = routeParams.get('subcat') || 'all';
+      const exploreParams = routeCategory && routeCategory !== 'featured'
+        ? {
+          exploreCategory: routeCategory,
+          ...(routeSubcategory !== 'all' ? { exploreSubcategory: routeSubcategory } : {}),
+        }
+        : {};
+      const requestParams = { ...params, ...exploreParams };
+      const promptRequestKey = JSON.stringify({ viewerId, requestParams });
+      if (!publicPromptsRequest || publicPromptsRequest.key !== promptRequestKey) {
+        const request = api.getAllPrompts(requestParams);
+        publicPromptsRequest = { key: promptRequestKey, promise: request };
+        request.then(
+          () => {
+            if (publicPromptsRequest?.promise === request) publicPromptsRequest = null;
+          },
+          () => {
+            if (publicPromptsRequest?.promise === request) publicPromptsRequest = null;
+          },
+        );
+      }
       const [data, statsData, userPromptsData, preferencesData, commercialPrompts] = await Promise.all([
-        api.getGeneratedPrompts(params),
+        publicPromptsRequest.promise,
         api.getStats(),
         viewerId ? api.getUserPrompts(viewerId) : Promise.resolve({ prompts: [] }),
         viewerId ? api.getPromptPreferences() : Promise.resolve({ likedIds: [], savedIds: [] }),
@@ -369,7 +396,7 @@ export function AppProvider({ children }) {
     } finally {
       setLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser, location.pathname, location.search]);
 
   // Only routes that render prompt content need the large public prompt feed.
   const needsPromptFeed = (
@@ -401,7 +428,6 @@ export function AppProvider({ children }) {
   const needsGenerationHistory = (
     location.pathname.startsWith('/history')
     || location.pathname.startsWith('/workspace')
-    || location.pathname.startsWith('/editor')
   );
 
   useEffect(() => {
@@ -432,18 +458,17 @@ export function AppProvider({ children }) {
         ));
         const signature = activeJobs.map(job => `${job.id}:${job.status}`).join('|');
         const previousJobs = previousJobsRef.current;
-        previousJobsRef.current = activeJobs;
-        if (!cancelled) {
+        const completedAllJobs = previousJobs.length > 0 && activeJobs.length === 0;
+        if (!cancelled && completedAllJobs) {
+          previousJobsRef.current = activeJobs;
+          previousSignatureRef.current = signature;
+          setGenerationJobs(activeJobs);
+          void loadHistory();
+        } else if (!cancelled) {
+          previousJobsRef.current = activeJobs;
           if (signature !== previousSignatureRef.current) {
             previousSignatureRef.current = signature;
             setGenerationJobs(activeJobs);
-          }
-          if (previousJobs.length > 0 && activeJobs.length === 0) {
-            const historyData = await api.getHistory(currentUser.id);
-            if (!cancelled) {
-              setGenerationHistory(historyData.history || []);
-              saveUserLS(LS_KEYS.HISTORY, currentUser.id, historyData.history || []);
-            }
           }
         }
       } catch {
@@ -460,7 +485,7 @@ export function AppProvider({ children }) {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [authReady, currentUser?.id, generationJobs]);
+  }, [authReady, currentUser?.id, generationJobs, loadHistory]);
 
   // ── Toggle like ───────────────────────────────────────────────────────────
   const toggleLike = useCallback(async (id) => {
@@ -604,6 +629,15 @@ export function AppProvider({ children }) {
       ...prev.filter(existing => existing.id !== job.id),
     ]);
   }, []);
+
+  useEffect(() => {
+    const handleCanvasGenerationJob = (event) => {
+      const job = event?.detail?.job;
+      if (job) registerGenerationJob(job);
+    };
+    window.addEventListener('lovioa:registerGenerationJob', handleCanvasGenerationJob);
+    return () => window.removeEventListener('lovioa:registerGenerationJob', handleCanvasGenerationJob);
+  }, [registerGenerationJob]);
 
   const removeFromHistory = useCallback((id) => {
     const removed = generationHistory.find(item => item.id === id);

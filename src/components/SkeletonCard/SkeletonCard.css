@@ -66,17 +66,16 @@
 
 .skeleton-shimmer {
   background: linear-gradient(
-    90deg,
-    var(--skeleton-start) 0%,
-    var(--skeleton-mid) 40%,
-    var(--skeleton-start) 60%,
-    var(--skeleton-mid) 100%
+    110deg,
+    var(--color-surface) 30%,
+    var(--muted) 45%,
+    var(--color-surface) 60%
   );
   background-size: 200% 100%;
-  animation: shimmer 2s ease-in-out infinite;
+  animation: shimmer 1.3s linear infinite;
+  will-change: background-position;
 }
 
 @keyframes shimmer {
-  0%   { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+  to { background-position: -200% 0; }
 }

@@ -17,6 +17,56 @@ export const REFERENCE_MENTION_TOKEN = new RegExp(
 
 const STRUCTURED_REFERENCE_MENTION_TOKEN = /@asset(?:\[([^\]\s]+)\]|:([^\s@，。！？,.;；：（）[\]【】<>"]+))/giu;
 
+export function normalizeReferenceMentionName(value) {
+  return String(value || '')
+    .replace(/^@asset\[/i, '')
+    .replace(/^@asset:/i, '')
+    .replace(/^@/, '')
+    .replace(/\]$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function normalizeReferenceAssetKey(value) {
+  return normalizeReferenceMentionName(value);
+}
+
+export function getReferenceAssetAliases(asset) {
+  return [
+    asset?.name,
+    asset?.title,
+    String(asset?.key || '').split(':').pop(),
+  ]
+    .map(normalizeReferenceMentionName)
+    .filter(Boolean);
+}
+
+export function findReferenceAssetByMention(mentionName, referenceAssets = []) {
+  const normalizedMentionName = normalizeReferenceMentionName(mentionName);
+  const normalizedKey = normalizeReferenceAssetKey(mentionName);
+  if (!normalizedMentionName) return null;
+  const assets = Array.isArray(referenceAssets) ? referenceAssets : [];
+  const keySyntax = /^@asset(?:\[|:)/i.test(String(mentionName || '').trim())
+    || normalizedKey.includes(':');
+  if (keySyntax) {
+    const separatorIndex = normalizedKey.indexOf(':');
+    const category = separatorIndex >= 0 ? normalizedKey.slice(0, separatorIndex) : '';
+    const name = separatorIndex >= 0 ? normalizedKey.slice(separatorIndex + 1) : normalizedKey;
+    return assets.find(asset => (
+      normalizeReferenceAssetKey(asset?.key) === normalizedKey
+      || (
+        normalizeReferenceMentionName(asset?.name || asset?.title) === name
+        && (!category || normalizeReferenceMentionName(asset?.category || asset?.type) === category)
+      )
+    )) || null;
+  }
+  const exactMatch = assets.find(asset => getReferenceAssetAliases(asset)
+    .some(alias => alias === normalizedMentionName));
+  if (exactMatch) return exactMatch;
+  return assets.find(asset => getReferenceAssetAliases(asset)
+    .some(alias => alias.includes(normalizedMentionName) || normalizedMentionName.includes(alias))) || null;
+}
+
 /** 提取分镜里的参考资产引用，兼容旧版 @名称 和新版 @asset[type:name]。 */
 export function extractReferenceMentionTokens(value) {
   if (!value) return [];

@@ -5,7 +5,7 @@
 .hero {
   position: relative;
   padding-top: calc(var(--nav-height) + 96px);
-  padding-bottom: 72px;
+  padding-bottom: 40px;
   overflow: hidden;
   background: var(--color-bg);
 }
@@ -239,7 +239,7 @@
 @media (max-width: 768px) {
   .hero {
     padding-top: calc(var(--nav-height) + 48px);
-    padding-bottom: 40px;
+    padding-bottom: 28px;
     overflow: visible;
   }
 

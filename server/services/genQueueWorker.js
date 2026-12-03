@@ -49,7 +49,13 @@ async function localUrlToBase64(url, signal) {
         return null;
       }
       const ext = path.extname(filePath).toLowerCase();
-      const mimeMap = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+      const mimeMap = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
       const mime = mimeMap[ext] || 'image/jpeg';
       const raw = readFileSync(filePath);
       clearTimeout(localTimeoutId);
@@ -70,7 +76,9 @@ async function localUrlToBase64(url, signal) {
       const res = await fetch(url, { signal: imgCtrl.signal });
       clearTimeout(imgTimeoutId);
       if (!res.ok) return null;
-      const mimeType = res.headers.get('Content-Type') || 'image/png';
+      const mimeType = (res.headers.get('Content-Type') || 'image/png')
+        .split(';')[0]
+        .trim();
       const buf = await res.arrayBuffer();
       return `data:${mimeType};base64,${Buffer.from(buf).toString('base64')}`;
     } catch {
@@ -285,19 +293,23 @@ function normalizeStatus(status) {
 
 async function callSlowImageGeneration(baseUrl, apiKey, job, signal) {
   // Edit mode uses multipart/form-data for providers that support it.
-  if (job.mode === 'edit' && job.referenceImageUrl) {
-    const b64 = await localUrlToBase64(job.referenceImageUrl, signal);
-    if (!b64) throw new Error(`Could not load reference image from: ${job.referenceImageUrl}`);
-
-    // Parse data URI to binary
-    let mimeType = 'image/png';
-    let binaryData = null;
-    const dataUriMatch = b64.match(/^data:([^;]+);base64,(.+)$/);
-    if (dataUriMatch) {
-      mimeType = dataUriMatch[1];
-      binaryData = Buffer.from(dataUriMatch[2], 'base64');
-    } else {
-      throw new Error('Unexpected URL-to-base64 format');
+  const referenceImageUrls = [
+    job.referenceImageUrl,
+    ...(Array.isArray(job.generationOptions?.referenceImageUrls)
+      ? job.generationOptions.referenceImageUrls
+      : []),
+  ].filter((url, index, list) => url && list.indexOf(url) === index);
+  if (job.mode === 'edit' && referenceImageUrls.length > 0) {
+    const referenceFiles = [];
+    for (const referenceImageUrl of referenceImageUrls) {
+      const b64 = await localUrlToBase64(referenceImageUrl, signal);
+      if (!b64) throw new Error(`Could not load reference image from: ${referenceImageUrl}`);
+      const dataUriMatch = b64.match(/^data:([^;]+);base64,(.+)$/);
+      if (!dataUriMatch) throw new Error('Unexpected URL-to-base64 format');
+      referenceFiles.push({
+        mimeType: dataUriMatch[1] || 'image/png',
+        binaryData: Buffer.from(dataUriMatch[2], 'base64'),
+      });
     }
 
     const endpoints = ['/v1/images/edits', '/v1/images/generations'];
@@ -305,7 +317,14 @@ async function callSlowImageGeneration(baseUrl, apiKey, job, signal) {
 
     for (const endpoint of endpoints) {
       const form = new FormData();
-      form.append('image', new Blob([binaryData], { type: mimeType }), 'ref.png');
+      referenceFiles.forEach((file, index) => {
+        const fieldName = referenceFiles.length === 1 ? 'image' : 'image[]';
+        form.append(
+          fieldName,
+          new Blob([file.binaryData], { type: file.mimeType }),
+          `ref-${index + 1}.png`,
+        );
+      });
       form.append('prompt', buildEnhancedPrompt(job));
       form.append('model', job.model || 'gpt-image-2');
       form.append('aspect_ratio', job.size || '1024x1024');
@@ -1013,13 +1032,25 @@ export function startGenQueueWorker({
 
       // Never persist an upstream image URL. A failed persistence step fails the
       // job instead of exposing the provider URL as a fallback.
-      const finalImageUrl = await persistMediaUrl(resultImageUrl, {
-        kind: 'image',
-        keyPrefix: `generated-${job.id}`,
-        // 部分图片上游域名解析到 benchmark/保留段，仅在确认是
-        // 我们自己配置的图片上游域名时放宽（内网/localhost 仍被拒绝）。
-        allowConfiguredImageProviderHost: true,
-      });
+      let finalImageUrl;
+      try {
+        finalImageUrl = await persistMediaUrl(resultImageUrl, {
+          kind: 'image',
+          keyPrefix: `generated-${job.id}`,
+          // 部分图片上游域名解析到 benchmark/保留段，仅在确认是
+          // 我们自己配置的图片上游域名时放宽（内网/localhost 仍被拒绝）。
+          allowConfiguredImageProviderHost: true,
+        });
+      } catch (persistError) {
+        let sourceHost = 'non-http-media';
+        try {
+          sourceHost = new URL(resultImageUrl).hostname || sourceHost;
+        } catch {}
+        logger.warn(
+          `[gen-queue] job=${job.id} media persistence rejected origin=${sourceHost}: ${persistError?.message || persistError}`,
+        );
+        throw persistError;
+      }
       if (!finalImageUrl) throw new Error('图片结果持久化失败');
 
       markGenJobSucceeded(job.id, finalImageUrl, {

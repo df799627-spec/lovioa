@@ -3,6 +3,7 @@ import { X, Tag, Layers } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { normalizePromptCategory } from '../../utils/promptCategory';
+import MentionInput from '../MentionInput/MentionInput';
 import './EditModal.css';
 
 const CATEGORIES = ['Portrait', 'Landscape', 'Editorial', 'Abstract', 'Fashion', 'Street'];
@@ -111,10 +112,10 @@ export default function EditModal({ prompt, onSave, onDelete, onClose }) {
               {/* Prompt text */}
               <div className="edit-modal__field">
                 <label className="edit-modal__label">{t('editModal.promptLabel')}</label>
-                <textarea
+                <MentionInput
                   className="edit-modal__textarea"
                   value={promptText}
-                  onChange={(e) => setPromptText(e.target.value)}
+                  onChange={setPromptText}
                   rows={6}
                 />
                 <div className="edit-modal__char-count">

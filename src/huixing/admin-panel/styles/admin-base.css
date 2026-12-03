@@ -1,0 +1,83 @@
+/* ============================================================
+   Admin Panel 基础层
+   ------------------------------------------------------------
+   作用域限制在 .admin-entry 内部，避免污染主应用样式。
+   ============================================================ */
+
+.admin-entry {
+  /* 兼容旧变量名，保留给尚未迁移的页面 */
+  --color-brand-bg: var(--color-bg-primary);
+  --color-brand-text: var(--color-text-primary);
+  --color-brand-sidebar-active: var(--color-accent-muted);
+  min-height: 100vh;
+  background: var(--color-brand-bg);
+  color: var(--color-brand-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--line-height-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+.admin-entry,
+.admin-entry *,
+.admin-entry *::before,
+.admin-entry *::after {
+  box-sizing: border-box;
+}
+
+.admin-entry h1,
+.admin-entry h2,
+.admin-entry h3,
+.admin-entry h4,
+.admin-entry p {
+  margin: 0;
+}
+
+.admin-entry button,
+.admin-entry input,
+.admin-entry select,
+.admin-entry textarea {
+  font: inherit;
+}
+
+.admin-entry button {
+  cursor: pointer;
+}
+
+.admin-entry button:disabled {
+  cursor: not-allowed;
+}
+
+.admin-entry a {
+  color: inherit;
+}
+
+.admin-entry :focus-visible {
+  outline: none;
+  box-shadow: var(--admin-focus-ring);
+}
+
+/* 滚动条统一 */
+.admin-entry ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.admin-entry ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.admin-entry ::-webkit-scrollbar-thumb {
+  background: var(--admin-border-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--r-full);
+}
+.admin-entry ::-webkit-scrollbar-thumb:hover {
+  background: var(--admin-text-tertiary);
+  background-clip: content-box;
+}
+
+/* 选中文本 */
+.admin-entry ::selection {
+  background: var(--admin-accent-muted);
+  color: var(--admin-text);
+}

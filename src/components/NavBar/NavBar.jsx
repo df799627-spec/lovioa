@@ -1,10 +1,12 @@
 import { Link } from 'react-router-dom';
-import { Sparkles, Menu, X, Upload, Bookmark, History, ListTodo, LogOut, User, Globe, Shield, CreditCard, Coins, Wand2, Palette, PanelsTopLeft } from 'lucide-react';
+import { Sparkles, Menu, X, Upload, Bookmark, History, ListTodo, LogOut, User, Globe, Shield, CreditCard, Coins, Palette, PanelsTopLeft, Settings2 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../../context/AppContext';
 import { useTheme } from '../../context/ThemeContext';
 import { syncDocumentDirection } from '../../hooks/useLocale';
+import SettingsPanel from '../SettingsPanel/SettingsPanel';
+import Avatar from '../Avatar/Avatar';
 import './NavBar.css';
 
 /* eslint-disable react-refresh/only-export-components */
@@ -28,6 +30,7 @@ export default function NavBar() {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const { savedIds, generationHistory, generationQueueCount, currentUser, logout, credits } = useApp();
   const { theme, setTheme } = useTheme();
@@ -98,10 +101,6 @@ export default function NavBar() {
               <Sparkles size={13} />
               {t('nav.skills')}
             </Link>
-            <Link to="/editor" className="navbar__link">
-              <Wand2 size={13} />
-              {t('nav.editor')}
-            </Link>
             <Link to="/workspace" className="navbar__link">
               <PanelsTopLeft size={13} />
               {t('nav.workspace')}
@@ -143,14 +142,28 @@ export default function NavBar() {
             {currentUser ? (
               <div className="navbar__user-wrap" ref={userMenuRef}>
                 <button className="navbar__user-btn" onClick={() => setUserMenuOpen(o => !o)}>
-                  <img src={currentUser.avatar} alt={currentUser.username} className="navbar__user-avatar" />
+                  <Avatar
+                    src={currentUser.avatar}
+                    alt={currentUser.username}
+                    name={currentUser.username}
+                    seed={currentUser.id}
+                    className="navbar__user-avatar"
+                    iconSize={16}
+                  />
                   <span className="navbar__user-name">{currentUser.username}</span>
                 </button>
                 {userMenuOpen && (
                   <div className="navbar__user-menu">
                     <div className="navbar__user-menu-info">
                       <Link to={`/profile/${currentUser.id}`} className="navbar__user-menu-info-link" onClick={() => setUserMenuOpen(false)}>
-                        <img src={currentUser.avatar} alt="" className="navbar__user-menu-avatar" />
+                        <Avatar
+                          src={currentUser.avatar}
+                          alt=""
+                          name={currentUser.username}
+                          seed={currentUser.id}
+                          className="navbar__user-menu-avatar"
+                          iconSize={20}
+                        />
                         <div>
                           <div className="navbar__user-menu-name">{currentUser.username}</div>
                           <div className="navbar__user-menu-email">{currentUser.email}</div>
@@ -172,6 +185,13 @@ export default function NavBar() {
                       {t('nav.credits')}
                       {credits > 0 && <span className="navbar__credits-badge">{Math.floor(credits)}</span>}
                     </Link>
+                    <button
+                      type="button"
+                      className="navbar__user-menu-item"
+                      onClick={() => { setSettingsOpen(true); setUserMenuOpen(false); }}
+                    >
+                      <Settings2 size={14} /> {t('nav.settings')}
+                    </button>
                     {currentUser.isAdmin && (
                       <>
                         <div className="navbar__user-menu-divider" />
@@ -236,9 +256,6 @@ export default function NavBar() {
           <Link to="/history" className="mobile-drawer__link" onClick={() => setMobileOpen(false)}>
             <ListTodo size={16} /> {t('hero.queueBtn')} {generationQueueCount > 0 && <span className="mobile-drawer__badge">{generationQueueCount}</span>}
           </Link>
-          <Link to="/editor" className="mobile-drawer__link" onClick={() => setMobileOpen(false)}>
-            <Wand2 size={16} /> {t('nav.editor')}
-          </Link>
           <Link to="/workspace" className="mobile-drawer__link" onClick={() => setMobileOpen(false)}>
             <PanelsTopLeft size={16} /> {t('nav.workspace')}
           </Link>
@@ -277,9 +294,22 @@ export default function NavBar() {
           {currentUser ? (
             <>
               <div className="mobile-drawer__user">
-                <img src={currentUser.avatar} alt="" className="mobile-drawer__user-avatar" />
+                <Avatar
+                  src={currentUser.avatar}
+                  alt=""
+                  name={currentUser.username}
+                  seed={currentUser.id}
+                  className="mobile-drawer__user-avatar"
+                  iconSize={18}
+                />
                 <span>{currentUser.username}</span>
               </div>
+              <button
+                className="mobile-drawer__link"
+                onClick={() => { setSettingsOpen(true); setMobileOpen(false); }}
+              >
+                <Settings2 size={16} /> {t('nav.settings')}
+              </button>
               <button className="mobile-drawer__link mobile-drawer__link--danger" onClick={() => { handleLogout(); setMobileOpen(false); }}>
                 <LogOut size={16} /> {t('nav.signOut')}
               </button>
@@ -294,6 +324,7 @@ export default function NavBar() {
           </Link>
         </div>
       </div>
+      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   );
 }

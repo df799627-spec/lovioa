@@ -1,0 +1,22 @@
+/* ============================================================
+   Admin Panel 样式入口
+   ------------------------------------------------------------
+   按职责分层导入，避免所有规则挤在一个文件里。
+   ============================================================ */
+
+@import "../index.css";
+
+/* 0. 作用域基础层（reset / 全局焦点 / 滚动条） */
+@import "./styles/admin-base.css";
+
+/* 1. 语义化 token 层（依赖全局 token） */
+@import "./styles/admin-tokens.css";
+
+/* 2. 组件与基础样式 */
+@import "./styles/admin-ui.css";
+
+/* 3. 侧边栏 / 顶栏骨架 */
+@import "./styles/admin-sidebar.css";
+
+/* 4. 全局搜索 / 命令面板 */
+@import "./styles/admin-command.css";

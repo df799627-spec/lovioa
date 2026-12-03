@@ -1,9 +1,11 @@
-import { useState } from 'react';
-import { Trash2, Copy, Check, ExternalLink, Trash } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Trash2, Copy, Check, ExternalLink, Trash, Square, CheckSquare } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../../context/AppContext';
 import { getImageModelDisplayName } from '../../config/imageModels';
+import GenerationQueue from '../../components/GenerationQueue/GenerationQueue';
+import WorkflowNav from '../../components/WorkflowNav/WorkflowNav';
 import './History.css';
 
 export default function History() {
@@ -11,6 +13,14 @@ export default function History() {
   const { generationHistory, removeFromHistory, clearHistory } = useApp();
   const [copiedId, setCopiedId] = useState(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+
+  const allSelected = generationHistory.length > 0 && selectedIds.size === generationHistory.length;
+  const selectedCount = selectedIds.size;
+  const selectedItems = useMemo(
+    () => generationHistory.filter(item => selectedIds.has(item.id)),
+    [generationHistory, selectedIds],
+  );
 
   const handleCopy = (text, id) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -27,25 +37,56 @@ export default function History() {
     });
   };
 
+  const toggleSelected = (id) => {
+    setSelectedIds(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    setSelectedIds(allSelected ? new Set() : new Set(generationHistory.map(item => item.id)));
+  };
+
+  const confirmDelete = () => {
+    if (selectedCount > 0) selectedItems.forEach(item => removeFromHistory(item.id));
+    else clearHistory();
+    setSelectedIds(new Set());
+    setShowClearConfirm(false);
+  };
+
   return (
     <div className="history-page">
       <div className="container">
+        <div className="history-page__workflow">
+          <WorkflowNav />
+        </div>
         <div className="history-page__header">
           <div className="history-page__header-text">
             <h1 className="history-page__title">{t('history.title')}</h1>
             <p className="history-page__subtitle">{t('history.subtitle', { count: generationHistory.length })}</p>
           </div>
           {generationHistory.length > 0 && (
-            <button
-              className="history-page__clear-btn"
-              onClick={() => setShowClearConfirm(true)}
-              title={t('history.clearAll')}
-            >
-              <Trash size={14} />
-              {t('history.clearAll')}
-            </button>
+            <div className="history-page__header-actions">
+              <button className="history-page__select-all" onClick={toggleAll} title={t('history.selectAll')}>
+                {allSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+                {allSelected ? t('history.clearSelection') : t('history.selectAll')}
+              </button>
+              <button
+                className="history-page__clear-btn"
+                onClick={() => setShowClearConfirm(true)}
+                title={selectedCount > 0 ? t('history.deleteSelected') : t('history.clearAll')}
+              >
+                <Trash size={14} />
+                {selectedCount > 0 ? t('history.deleteSelected') : t('history.clearAll')}
+              </button>
+            </div>
           )}
         </div>
+
+        <GenerationQueue />
 
         <AnimatePresence>
           {showClearConfirm && (
@@ -56,7 +97,11 @@ export default function History() {
               exit={{ opacity: 0, scale: 0.95 }}
               transition={{ duration: 0.2 }}
             >
-              <p className="history-page__confirm-text">{t('history.clearConfirm')}</p>
+              <p className="history-page__confirm-text">
+                {selectedCount > 0
+                  ? t('history.selectedConfirm', { count: selectedCount })
+                  : t('history.clearConfirm')}
+              </p>
               <div className="history-page__confirm-actions">
                 <button
                   className="history-page__confirm-cancel"
@@ -66,7 +111,7 @@ export default function History() {
                 </button>
                 <button
                   className="history-page__confirm-confirm"
-                  onClick={() => { clearHistory(); setShowClearConfirm(false); }}
+                  onClick={confirmDelete}
                 >
                   {t('history.clearConfirmBtn')}
                 </button>
@@ -78,7 +123,7 @@ export default function History() {
         {generationHistory.length > 0 ? (
           <div className="history-page__grid">
             {generationHistory.map((item, i) => (
-              <motion.div key={item.id} className="history-card" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: i * 0.06 }}>
+              <motion.div key={item.id} className={`history-card${selectedIds.has(item.id) ? ' is-selected' : ''}`} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: i * 0.06 }}>
                 <div className="history-card__image-wrap">
                   <img
                     src={item.imageUrl}
@@ -91,6 +136,15 @@ export default function History() {
                     }}
                   />
                   <div className="history-card__model-tag">{getImageModelDisplayName(item.model)}</div>
+                  <button
+                    className="history-card__select"
+                    onClick={() => toggleSelected(item.id)}
+                    title={selectedIds.has(item.id) ? t('history.clearSelection') : t('history.selectItem')}
+                    aria-label={selectedIds.has(item.id) ? t('history.clearSelection') : t('history.selectItem')}
+                    aria-pressed={selectedIds.has(item.id)}
+                  >
+                    {selectedIds.has(item.id) ? <CheckSquare size={15} /> : <Square size={15} />}
+                  </button>
                   <button className="history-card__delete" onClick={() => removeFromHistory(item.id)} title={t('history.delete')}>
                     <Trash2 size={13} />
                   </button>

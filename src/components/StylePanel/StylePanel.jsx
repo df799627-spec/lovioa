@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Upload, Image, Sparkles, Wand2, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
+import MentionInput from '../MentionInput/MentionInput';
 import './StylePanel.css';
 
 export default function StylePanel({ prompt, onGenerate }) {
@@ -87,10 +88,10 @@ export default function StylePanel({ prompt, onGenerate }) {
             className="style-panel__content"
           >
             <div className="style-panel__label">{t('stylePanel.promptPreview')}</div>
-            <textarea
+            <MentionInput
               className="style-panel__prompt-textarea"
               value={editPrompt}
-              onChange={e => setEditPrompt(e.target.value)}
+              onChange={setEditPrompt}
               rows={6}
               placeholder={t('stylePanel.promptEditPlaceholder')}
             />
@@ -159,10 +160,10 @@ export default function StylePanel({ prompt, onGenerate }) {
                   {t('stylePanel.instructionLabel')}
                   <span className="style-panel__label-hint">{t('stylePanel.instructionHint')}</span>
                 </div>
-                <textarea
+                <MentionInput
                   className="style-panel__instruction-textarea"
                   value={refInstruction}
-                  onChange={e => setRefInstruction(e.target.value)}
+                  onChange={setRefInstruction}
                   rows={4}
                   placeholder={t('stylePanel.instructionPlaceholder')}
                 />

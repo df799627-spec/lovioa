@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import { AppProvider, useApp } from './context/AppContext';
 import { SeoProvider } from './context/SeoContext';
 import NavBar from './components/NavBar/NavBar';
@@ -26,12 +26,14 @@ const Redeem = lazy(() => import('./pages/Redeem/Redeem'));
 const Legal = lazy(() => import('./pages/Legal/Legal'));
 const Team = lazy(() => import('./pages/Team/Team'));
 const AcceptableUse = lazy(() => import('./pages/AcceptableUse/AcceptableUse'));
-const Editor = lazy(() => import('./pages/Editor/Editor'));
 const Workspace = lazy(() => import('./pages/Workspace/Workspace'));
+const CanvasWorkspace = lazy(() => import('./pages/CanvasWorkspace/CanvasWorkspace'));
 const VideoStudio = lazy(() => import('./pages/VideoStudio/VideoStudio'));
 const Skills = lazy(() => import('./pages/Skills/Skills'));
 const SkillDetail = lazy(() => import('./pages/Skills/SkillDetail'));
 const SkillCreate = lazy(() => import('./pages/Skills/SkillCreate'));
+const ReplayLab = lazy(() => import('./pages/ReplayLab/ReplayLab'));
+const SharedReplay = lazy(() => import('./pages/SharedReplay/SharedReplay'));
 
 function RouteLoading() {
   return <div className="route-loading" aria-busy="true" />;
@@ -52,15 +54,23 @@ function RequireAuth({ children }) {
   return currentUser ? children : <Navigate to="/auth" replace />;
 }
 
+function SharedWorkspaceReplay() {
+  const { token = '' } = useParams();
+  return <Workspace sharedReplayToken={token} />;
+}
+
 // Hide NavBar + Footer on admin routes
 function AppShell() {
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
   const isWorkspaceRoute = location.pathname.startsWith('/workspace');
   const isVideoStudioRoute = location.pathname.startsWith('/video-studio');
+  const isReplayLabRoute = location.pathname.startsWith('/replay-lab');
+  const isSharedReplayRoute = location.pathname.startsWith('/share/')
+    || location.pathname.startsWith('/showcase/video/');
   return (
     <>
-      {!isAdminRoute && !isWorkspaceRoute && !isVideoStudioRoute && <NavBar />}
+      {!isAdminRoute && !isWorkspaceRoute && !isVideoStudioRoute && !isReplayLabRoute && !isSharedReplayRoute && <NavBar />}
       <PageTracker />
       <Suspense fallback={<RouteLoading />}>
         <Routes>
@@ -86,8 +96,10 @@ function AppShell() {
           <Route path="/privacy" element={<Legal />} />
           <Route path="/cookies" element={<Legal />} />
           <Route path="/acceptable-use" element={<AcceptableUse />} />
-          <Route path="/editor" element={<Editor />} />
+          <Route path="/editor" element={<Navigate to="/upload" replace />} />
           <Route path="/workspace" element={<Workspace />} />
+          <Route path="/workspace/canvas" element={<CanvasWorkspace />} />
+          <Route path="/workspace/legacy" element={<Workspace />} />
           <Route path="/video-studio" element={
             <RequireAuth><VideoStudio /></RequireAuth>
           } />
@@ -96,9 +108,12 @@ function AppShell() {
             <RequireAuth><SkillCreate /></RequireAuth>
           } />
           <Route path="/skills/:idOrSlug" element={<SkillDetail />} />
+          <Route path="/replay-lab" element={<ReplayLab />} />
+          <Route path="/showcase/video/:showcaseRunId" element={<SharedReplay />} />
+          <Route path="/share/:token" element={<SharedWorkspaceReplay />} />
         </Routes>
       </Suspense>
-      {!isAdminRoute && !isWorkspaceRoute && !isVideoStudioRoute && <SiteFooter />}
+      {!isAdminRoute && !isWorkspaceRoute && !isVideoStudioRoute && !isReplayLabRoute && !isSharedReplayRoute && <SiteFooter />}
     </>
   );
 }

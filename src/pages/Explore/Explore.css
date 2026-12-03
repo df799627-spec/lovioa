@@ -3,7 +3,7 @@
    ════════════════════════════════════════════════════════ */
 
 .explore__main {
-  padding-top: calc(var(--nav-height) + 48px);
+  padding-top: 0;
   padding-bottom: 80px;
 }
 
@@ -343,7 +343,7 @@
 /* ── Mobile ───────────────────────────────────────────── */
 @media (max-width: 640px) {
   .explore__main {
-    padding-top: calc(var(--nav-height) + 24px);
+    padding-top: 0;
     padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -468,7 +468,7 @@
 
 @media (max-width: 480px) {
   .explore__main {
-    padding-top: calc(var(--nav-height) + 16px);
+    padding-top: 0;
   }
 
   .explore__search-tag {
