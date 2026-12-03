@@ -1,0 +1,452 @@
+@font-face {
+  font-family: 'Noto Sans SC';
+  src: url('/huixing/fonts/NotoSansSC-VF.woff2') format('woff2');
+  font-display: swap;
+  font-style: normal;
+  font-weight: 100 900;
+}
+
+/*
+ * Studio glass layer
+ *
+ * The reference look is built from three materials: a deep atmospheric base,
+ * translucent surfaces, and a restrained warm highlight. Keep these values
+ * centralized so screens can share the same visual language.
+ */
+:root[data-theme='studio'] {
+  --background: #0a0c10;
+  --foreground: #f1f3f6;
+  --card: rgba(24, 27, 34, 0.72);
+  --card-foreground: #f1f3f6;
+  --popover: rgba(20, 23, 30, 0.9);
+  --popover-foreground: #f1f3f6;
+  --primary: #f1f3f6;
+  --primary-foreground: #111318;
+  --secondary: rgba(255, 255, 255, 0.065);
+  --secondary-foreground: #f1f3f6;
+  --muted: rgba(255, 255, 255, 0.055);
+  --muted-foreground: #99a1ae;
+  --accent: rgba(255, 255, 255, 0.075);
+  --accent-foreground: #f1f3f6;
+  --brand: #d6bd7f;
+  --brand-foreground: #1b170f;
+  --button-brand: #d6bd7f;
+  --button-brand-foreground: #1b170f;
+  --button-brand-hover: #e5ce93;
+  --border: rgba(255, 255, 255, 0.14);
+  --input: rgba(255, 255, 255, 0.16);
+  --ring: rgba(226, 199, 133, 0.82);
+  --nav-bg: rgba(9, 11, 15, 0.58);
+  --font-body: 'Noto Sans SC', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-display: 'Noto Sans SC', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+
+  --glass-bg: rgba(25, 28, 35, 0.56);
+  --glass-bg-strong: rgba(21, 24, 31, 0.82);
+  --glass-bg-soft: rgba(255, 255, 255, 0.055);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-border-strong: rgba(255, 255, 255, 0.22);
+  --glass-highlight: rgba(255, 255, 255, 0.085);
+  --glass-blur: 22px;
+  --glass-shadow:
+    0 22px 60px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --glass-shadow-hover:
+    0 26px 70px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 22px 58px rgba(0, 0, 0, 0.42);
+  --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.25);
+  --shadow-card-hover: 0 22px 54px rgba(0, 0, 0, 0.42);
+}
+
+:root[data-theme='studio'] body {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(900px 560px at 72% -12%, rgba(76, 93, 132, 0.28), transparent 70%),
+    radial-gradient(760px 520px at 4% 38%, rgba(123, 96, 56, 0.12), transparent 72%),
+    linear-gradient(180deg, #11141b 0%, #0b0d11 48%, #090b0e 100%);
+  background-attachment: fixed;
+}
+
+:root[data-theme='studio'] body::before {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  content: '';
+  pointer-events: none;
+  background:
+    radial-gradient(500px 360px at 68% 18%, rgba(150, 164, 198, 0.11), transparent 72%),
+    radial-gradient(480px 480px at 16% 74%, rgba(205, 173, 108, 0.06), transparent 72%),
+    linear-gradient(115deg, transparent 0 35%, rgba(255, 255, 255, 0.018) 48%, transparent 66%);
+}
+
+:root[data-theme='studio'] #root {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-theme='studio'] .grain-overlay {
+  opacity: 0.075;
+  mix-blend-mode: soft-light;
+}
+
+/* Navigation */
+:root[data-theme='studio'] .navbar {
+  background: var(--nav-bg);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.025);
+  backdrop-filter: blur(22px) saturate(1.15);
+  -webkit-backdrop-filter: blur(22px) saturate(1.15);
+}
+
+:root[data-theme='studio'] .navbar--scrolled {
+  background: rgba(9, 11, 15, 0.78);
+  border-bottom-color: var(--glass-border);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+}
+
+:root[data-theme='studio'] .navbar__logo-mark {
+  background: linear-gradient(145deg, #efe0ae, #a98c52);
+  color: #1b170f;
+  box-shadow: 0 8px 20px rgba(214, 189, 127, 0.18);
+}
+
+:root[data-theme='studio'] .navbar__link,
+:root[data-theme='studio'] .navbar__queue-link {
+  color: rgba(241, 243, 246, 0.68);
+}
+
+:root[data-theme='studio'] .navbar__link:hover,
+:root[data-theme='studio'] .navbar__queue-link:hover,
+:root[data-theme='studio'] .navbar__queue-link--active {
+  background: var(--glass-bg-soft);
+  border-color: var(--glass-border);
+  color: var(--foreground);
+}
+
+:root[data-theme='studio'] .navbar__auth-link,
+:root[data-theme='studio'] .navbar__lang-btn,
+:root[data-theme='studio'] .navbar__user-btn,
+:root[data-theme='studio'] .navbar__theme-btn {
+  background: var(--glass-bg-soft);
+  border-color: var(--glass-border);
+  color: var(--foreground);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+:root[data-theme='studio'] .navbar__auth-link:hover,
+:root[data-theme='studio'] .navbar__lang-btn:hover,
+:root[data-theme='studio'] .navbar__theme-btn:hover {
+  background: var(--glass-highlight);
+  border-color: var(--glass-border-strong);
+}
+
+:root[data-theme='studio'] .navbar__cta {
+  background: var(--button-brand);
+  color: var(--button-brand-foreground);
+  box-shadow: 0 8px 22px rgba(214, 189, 127, 0.16);
+}
+
+:root[data-theme='studio'] .navbar__cta:hover {
+  background: var(--button-brand-hover);
+  box-shadow: 0 10px 28px rgba(214, 189, 127, 0.24);
+}
+
+:root[data-theme='studio'] .navbar__user-menu,
+:root[data-theme='studio'] .navbar__lang-menu,
+:root[data-theme='studio'] .mobile-drawer__content {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(26px) saturate(1.18);
+  -webkit-backdrop-filter: blur(26px) saturate(1.18);
+}
+
+:root[data-theme='studio'] .mobile-drawer {
+  background: transparent;
+  border-left-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-theme='studio'] .mobile-drawer--open {
+  background: rgba(4, 6, 10, 0.68);
+}
+
+/* Hero / primary action */
+:root[data-theme='studio'] .hero {
+  background: transparent;
+}
+
+:root[data-theme='studio'] .hero::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: min(760px, 78vh);
+  content: '';
+  pointer-events: none;
+  background:
+    radial-gradient(650px 320px at 50% 5%, rgba(188, 200, 230, 0.12), transparent 72%),
+    linear-gradient(180deg, rgba(8, 10, 14, 0.16), transparent 72%);
+}
+
+:root[data-theme='studio'] .hero__locale-bg {
+  opacity: 0.14;
+  mix-blend-mode: screen;
+  filter: saturate(0.45) contrast(1.05) brightness(0.55);
+}
+
+:root[data-theme='studio'] .hero__bg-shape--1 {
+  background: radial-gradient(circle, rgba(211, 191, 135, 0.12), transparent 70%);
+}
+
+:root[data-theme='studio'] .hero__bg-shape--2 {
+  background: radial-gradient(circle, rgba(93, 112, 160, 0.13), transparent 70%);
+}
+
+:root[data-theme='studio'] .hero__eyebrow {
+  color: rgba(241, 243, 246, 0.58);
+}
+
+:root[data-theme='studio'] .hero__eyebrow-line {
+  background: var(--brand);
+  opacity: 0.72;
+}
+
+:root[data-theme='studio'] .hero__title {
+  color: var(--foreground);
+  font-weight: 620;
+  text-shadow: 0 8px 34px rgba(0, 0, 0, 0.3);
+}
+
+:root[data-theme='studio'] .hero__title em {
+  color: var(--foreground);
+  font-weight: 620;
+}
+
+:root[data-theme='studio'] .hero__subtitle {
+  color: rgba(241, 243, 246, 0.62);
+}
+
+:root[data-theme='studio'] .hero__mode-tabs {
+  gap: 6px;
+}
+
+:root[data-theme='studio'] .hero__mode-tab {
+  background: var(--glass-bg-soft);
+  border-color: var(--glass-border);
+  color: rgba(241, 243, 246, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+:root[data-theme='studio'] .hero__mode-tab:hover:not(.active) {
+  background: var(--glass-highlight);
+  border-color: var(--glass-border-strong);
+  color: var(--foreground);
+}
+
+:root[data-theme='studio'] .hero__mode-tab.active {
+  background: rgba(214, 189, 127, 0.14);
+  border-color: rgba(214, 189, 127, 0.72);
+  color: #f2dfad;
+  box-shadow: 0 8px 22px rgba(214, 189, 127, 0.1);
+}
+
+:root[data-theme='studio'] .hero__composer {
+  border-color: var(--glass-border-strong);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.08), transparent 34%),
+    linear-gradient(180deg, rgba(28, 31, 39, 0.72), rgba(17, 20, 26, 0.72));
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(26px) saturate(1.18);
+  -webkit-backdrop-filter: blur(26px) saturate(1.18);
+}
+
+:root[data-theme='studio'] .hero__composer:focus-within,
+:root[data-theme='studio'] .hero__composer.is-drag-over {
+  border-color: rgba(226, 199, 133, 0.72);
+  box-shadow:
+    0 0 0 3px rgba(214, 189, 127, 0.12),
+    var(--glass-shadow-hover);
+}
+
+:root[data-theme='studio'] .hero__composer-input {
+  color: var(--foreground);
+}
+
+:root[data-theme='studio'] .hero__composer-input::placeholder {
+  color: rgba(241, 243, 246, 0.42);
+}
+
+:root[data-theme='studio'] .hero__composer-toolbar {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+:root[data-theme='studio'] .hero__composer-attach,
+:root[data-theme='studio'] .hero__composer-refine,
+:root[data-theme='studio'] .hero__composer-select-trigger,
+:root[data-theme='studio'] .hero__composer-static-option {
+  background: var(--glass-bg-soft);
+  border-color: var(--glass-border);
+  color: rgba(241, 243, 246, 0.76);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+:root[data-theme='studio'] .hero__composer-attach:hover,
+:root[data-theme='studio'] .hero__composer-refine:hover:not(:disabled),
+:root[data-theme='studio'] .hero__composer-select-trigger:hover,
+:root[data-theme='studio'] .hero__composer-select.is-open .hero__composer-select-trigger,
+:root[data-theme='studio'] .hero__composer-static-option:hover {
+  background: var(--glass-highlight);
+  border-color: var(--glass-border-strong);
+  color: var(--foreground);
+}
+
+:root[data-theme='studio'] .hero__composer-hint {
+  color: rgba(241, 243, 246, 0.48);
+}
+
+:root[data-theme='studio'] .hero__composer-select-menu,
+:root[data-theme='studio'] .hero__mention-picker {
+  border-color: var(--glass-border-strong);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(24px) saturate(1.16);
+  -webkit-backdrop-filter: blur(24px) saturate(1.16);
+}
+
+:root[data-theme='studio'] .hero__composer-submit,
+:root[data-theme='studio'] .hero__generate-btn {
+  background: var(--button-brand);
+  color: var(--button-brand-foreground);
+  box-shadow: 0 10px 26px rgba(214, 189, 127, 0.18);
+}
+
+:root[data-theme='studio'] .hero__composer-submit:hover:not(:disabled),
+:root[data-theme='studio'] .hero__generate-btn:hover:not(:disabled) {
+  background: var(--button-brand-hover);
+  box-shadow: 0 14px 32px rgba(214, 189, 127, 0.24);
+}
+
+/* Content sections and cards */
+:root[data-theme='studio'] .explore__main {
+  background: transparent;
+}
+
+:root[data-theme='studio'] .explore__mode-tabs,
+:root[data-theme='studio'] .filter-tabs,
+:root[data-theme='studio'] .category-filter__trigger,
+:root[data-theme='studio'] .style-library__search {
+  background: var(--glass-bg-soft);
+  border-color: var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+:root[data-theme='studio'] .explore__mode-tab.is-active,
+:root[data-theme='studio'] .filter-tabs__tab.active,
+:root[data-theme='studio'] .style-library__filter.is-active {
+  background: rgba(214, 189, 127, 0.12);
+  border-color: rgba(214, 189, 127, 0.58);
+  color: #f2dfad;
+  box-shadow: none;
+}
+
+:root[data-theme='studio'] .style-library {
+  border-top-color: var(--glass-border);
+}
+
+:root[data-theme='studio'] .style-library__card,
+:root[data-theme='studio'] .style-library__skeleton {
+  border-color: var(--glass-border);
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.055), transparent 44%),
+    var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+}
+
+:root[data-theme='studio'] .style-library__card:hover {
+  border-color: var(--glass-border-strong);
+  box-shadow: var(--glass-shadow-hover);
+}
+
+:root[data-theme='studio'] .style-library__preview {
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+:root[data-theme='studio'] .prompt-card {
+  border-color: var(--glass-border);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+:root[data-theme='studio'] .prompt-card:hover {
+  border-color: var(--glass-border-strong);
+  box-shadow: var(--glass-shadow-hover);
+}
+
+:root[data-theme='studio'] .prompt-card__content {
+  background: linear-gradient(180deg, rgba(26, 29, 36, 0.2), rgba(17, 19, 24, 0.72));
+}
+
+:root[data-theme='studio'] .prompt-card__saved-badge {
+  border: 1px solid var(--glass-border);
+  background: rgba(12, 14, 19, 0.58);
+  color: var(--foreground);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+:root[data-theme='studio'] .site-footer {
+  background: rgba(8, 10, 13, 0.52);
+  border-top-color: var(--glass-border);
+}
+
+@media (max-width: 640px) {
+  :root[data-theme='studio'] .navbar {
+    background: rgba(9, 11, 15, 0.72);
+  }
+
+  :root[data-theme='studio'] .hero__subtitle {
+    color: rgba(241, 243, 246, 0.72);
+  }
+
+  :root[data-theme='studio'] .hero__composer-hint {
+    color: rgba(241, 243, 246, 0.58);
+  }
+
+  :root[data-theme='studio'] .hero {
+    padding-top: calc(var(--nav-height) + 70px);
+  }
+
+  :root[data-theme='studio'] .hero__composer {
+    border-radius: 22px;
+  }
+
+  :root[data-theme='studio'] .style-library__card,
+  :root[data-theme='studio'] .style-library__skeleton {
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme='studio'] *,
+  :root[data-theme='studio'] *::before,
+  :root[data-theme='studio'] *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 
 const THEME_STORAGE_KEY = 'pf_theme';
-const DEFAULT_THEME = 'editorial';
+const DEFAULT_THEME = 'studio';
 const AVAILABLE_THEMES = new Set(['editorial', 'studio']);
 
 function readStoredTheme() {

@@ -8,6 +8,8 @@
 @import "./form-controls.css";
 /* Component-level theme overrides */
 @import "./themes.css";
+/* Reference-inspired translucent surfaces and atmospheric studio background */
+@import "./studio-glass.css";
 
 
 

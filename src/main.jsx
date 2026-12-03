@@ -7,9 +7,11 @@ try {
   const storedTheme = localStorage.getItem('pf_theme');
   if (storedTheme === 'studio' || storedTheme === 'editorial') {
     document.documentElement.dataset.theme = storedTheme;
+  } else {
+    document.documentElement.dataset.theme = 'studio';
   }
 } catch {
-  // ThemeContext applies the default theme after React mounts.
+  document.documentElement.dataset.theme = 'studio';
 }
 
 async function bootstrap() {
